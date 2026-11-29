@@ -279,7 +279,21 @@ struct HomeView: View {
                 }
                 .padding(14).surface()
             }
-            if !noAccess.isEmpty {
+            if !FolderAccess.granted {
+                // App Store version after "Not Now" on the first start: the way back.
+                HStack(spacing: 10) {
+                    Image(systemName: "lock.trianglebadge.exclamationmark").foregroundStyle(look.warn)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("neatly can't see your folders yet").font(.callout.weight(.semibold))
+                        Text("Until you allow it, screenshots aren't named and downloads stay in Downloads.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button("Allow…") { FolderAccess.askNow() }
+                        .buttonStyle(.plain).foregroundStyle(brand).font(.callout.weight(.semibold))
+                }
+                .padding(12).warnBox()
+            } else if !noAccess.isEmpty {
                 HStack(spacing: 10) {
                     Image(systemName: "lock.trianglebadge.exclamationmark").foregroundStyle(look.warn)
                     VStack(alignment: .leading, spacing: 2) {
@@ -287,9 +301,15 @@ struct HomeView: View {
                         Text("Allow it, and neatly starts right away.").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Open Settings") {
-                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!)
-                    }.buttonStyle(.plain).foregroundStyle(brand).font(.callout.weight(.semibold))
+                    if Home.sandboxed {
+                        // The App Store version can't be allowed in System Settings: it asks for the folder itself.
+                        Button("Allow…") { noAccess.sorted().first.map { FolderAccess.ask(for: URL(fileURLWithPath: $0)) } }
+                            .buttonStyle(.plain).foregroundStyle(brand).font(.callout.weight(.semibold))
+                    } else {
+                        Button("Open Settings") {
+                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!)
+                        }.buttonStyle(.plain).foregroundStyle(brand).font(.callout.weight(.semibold))
+                    }
                 }
                 .padding(12).warnBox()
             }

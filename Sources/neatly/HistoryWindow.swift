@@ -90,7 +90,7 @@ final class HistoryModel: ObservableObject {
             let back = try History.revert(e.id)
             message = "Put back “\(back.lastPathComponent)” in \(shortFolder(back.deletingLastPathComponent()))."
         } catch History.RevertError.gone {
-            message = "Can't find “\(URL(fileURLWithPath: e.to).lastPathComponent)” any more — it was moved or deleted."
+            message = "Can't find “\(URL(fileURLWithPath: e.to).lastPathComponent)” any more — it was deleted, or moved to another disk."
         } catch History.RevertError.nameTaken {
             message = "Couldn't put it back: a file with the old name is already there."
         } catch {
@@ -171,7 +171,8 @@ struct HistoryView: View {
                     Text("Nothing yet. New downloads and screenshots will show up here.").foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity).padding(.vertical, 40)
             }
-            ForEach(model.entries) { e in HistoryRow(entry: e, model: model) }
+            // Lazy: History keeps thousands of entries; only the rows on screen are built.
+            LazyVStack(alignment: .leading, spacing: 10) { ForEach(model.entries) { e in HistoryRow(entry: e, model: model) } }
         }
         .padding(.horizontal, 24).padding(.bottom, 20)
     }

@@ -121,7 +121,7 @@ final class TidyWindow: NSObject, NSWindowDelegate {
 // MARK: - Model
 
 struct TidyItem: Identifiable {
-    enum State { case waiting, reading, named, noIdea(String), renamed, undone }
+    enum State { case waiting, reading, named, noIdea(String), renamed, undone, failed(String) }
     let id = UUID()
     let url: URL
     var name: String                 // what's in the field
@@ -246,6 +246,7 @@ final class TidyModel: ObservableObject {
         if why.contains("no better name") || why.contains("meaningful") { return "This name already looks fine" }
         if why.contains("you chose") { return "You named this one yourself" }
         if why.contains("too long") { return "Took too long — type a name if you like" }
+        if why.contains("iCloud") { return "Only in iCloud, so neatly didn't download it — type a name if you like" }
         if ["zip", "dmg", "pkg", "iso", "exe", "app"].contains(url.pathExtension.lowercased()) {
             return "neatly doesn't look inside .\(url.pathExtension.lowercased()) files — type a name if you like"
         }
@@ -258,10 +259,18 @@ final class TidyModel: ObservableObject {
     }
 
     func renameAll() {
-        var count = 0
+        var count = 0, failed = 0
         for i in toRename {
             let typed = items[i].name.trimmingCharacters(in: .whitespaces)
-            guard let new = try? Rename.apply(items[i].url, to: typed) else { continue }
+            let new: URL
+            do { new = try Rename.apply(items[i].url, to: typed) } catch {
+                // Say why on the row, so a file that stays as it was never looks renamed.
+                items[i].state = .failed(Self.whyNot(items[i].url, error))
+                items[i].checked = false
+                failed += 1
+                print("tidy: couldn't rename \(items[i].url.lastPathComponent): \(error.localizedDescription)")
+                continue
+            }
             items[i].renamedTo = new
             items[i].state = .renamed
             History.add(HistoryEntry(kind: .tidy, from: items[i].url, to: new))
@@ -272,6 +281,19 @@ final class TidyModel: ObservableObject {
         }
         if count > 0 { Tidy.saveLast(items.compactMap(\.renamedTo)) }   // an empty run must not forget the last real one
         finished = count
+        if failed > 0 { message = "\(failed) file\(failed == 1 ? "" : "s") couldn't be renamed — see why below." }
+    }
+
+    /// Why a rename failed, in plain words.
+    static func whyNot(_ url: URL, _ error: Error) -> String {
+        if (try? url.resourceValues(forKeys: [.isUserImmutableKey]).isUserImmutable) == true {
+            return "Locked in Finder, so not renamed (File → Get Info → Locked)"
+        }
+        if !FileManager.default.fileExists(atPath: url.path) { return "Not renamed: the file is gone" }
+        if !FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path) {
+            return "Not renamed: neatly isn't allowed to change files in this folder"
+        }
+        return "Couldn't rename it"
     }
 
     func undoAll() {
@@ -478,6 +500,7 @@ struct Row: View {
         case .noIdea(let why): Text("· \(why)")
         case .renamed: Text("· ✓ renamed").foregroundStyle(.green)
         case .undone: Text("· name put back")
+        case .failed(let why): Text("· \(why)").foregroundStyle(look.warn)
         }
     }
 }

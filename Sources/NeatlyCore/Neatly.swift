@@ -42,6 +42,12 @@ public struct Neatly: Sendable {
     }
 
     public static var modelStatus: String { Model.status }
+
+    /// Its content isn't on this Mac (an iCloud file macOS removed to save space): the file is "dataless".
+    public static func onlyInCloud(_ url: URL) -> Bool {
+        var st = stat()
+        return stat(url.path, &st) == 0 && st.st_flags & 0x4000_0000 != 0   // SF_DATALESS
+    }
     /// Wait until the on-device model answers (at most `limit`), e.g. before naming a batch.
     /// Every first-use cost happens here, not on your files: on a fresh install the text reader (OCR), the photo
     /// classifier, the embedding model and the language model each set themselves up (measured: >20 s together).
@@ -95,6 +101,9 @@ public struct Neatly: Sendable {
             if case .keep(let why) = decision { return .kept(why: why) }
             return .kept(why: "")
         }
+        // Only in iCloud ("Optimize Mac Storage"): reading it would download it first, maybe gigabytes, maybe
+        // with no network. Left alone; a name can still be typed for it.
+        if Self.onlyInCloud(url) { return .unsure(why: "only in iCloud") }
 
         func done(_ stem: String?, _ via: String) -> Outcome {
             guard let stem, stem.count >= 2, stem != e.stem.lowercased() else {

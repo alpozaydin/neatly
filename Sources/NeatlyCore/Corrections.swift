@@ -78,15 +78,38 @@ public struct HistoryEntry: Codable, Sendable, Identifiable {
     public var host: String?         // where a download came from (for "Always do this")
     public var auto: Bool?           // done by the countdown, not by you
     public var reverted: Bool?
+    /// Which file it was (its file number), so Revert never touches a different file that took its name later,
+    /// and still finds it after you renamed or moved it on the same disk. Older entries have none.
+    public var file: UInt64?
 
     public init(kind: Kind, from: URL, to: URL, host: String? = nil, auto: Bool = false) {
         self.kind = kind; self.from = from.path; self.to = to.path; self.host = host; self.auto = auto ? true : nil
+        file = Rename.lasting(to) ? Rename.number(to) : nil   // on a FAT or exFAT drive: found by name, as before
+    }
+
+    /// Where the file is now: where neatly left it, or wherever it went since on that disk. nil = gone, or the
+    /// name now belongs to another file.
+    public var current: URL? {
+        let there = URL(fileURLWithPath: to)
+        guard let file else { return FileManager.default.fileExists(atPath: to) ? there : nil }
+        if Rename.number(there) == file { return there }
+        // Renamed or moved since (Finder, the pill, another app): ask the disk where that file is now.
+        var fs = statfs()
+        let folder = there.deletingLastPathComponent().path
+        guard statfs(FileManager.default.fileExists(atPath: folder) ? folder : (from as NSString).deletingLastPathComponent, &fs) == 0
+        else { return nil }
+        var buf = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fsgetpath(&buf, buf.count, &fs.f_fsid, file) > 0 else { return nil }
+        let found = URL(fileURLWithPath: String(cString: buf))
+        // In the Trash is gone, as far as putting it back goes.
+        return found.pathComponents.contains(".Trash") || Rename.number(found) != file ? nil : found
     }
 }
 
 public enum History {
     public static var fileURL: URL { Correction.fileURL.deletingLastPathComponent().appending(path: "history.jsonl") }
-    static let keep = 500
+    /// Room for a big Tidy without pushing out weeks of downloads (500 used to go in one afternoon).
+    static let keep = 5000
 
     public static func add(_ e: HistoryEntry) {
         let url = fileURL
@@ -118,8 +141,7 @@ public enum History {
     public static func revert(_ id: UUID) throws -> URL {
         var list = all()
         guard let i = list.firstIndex(where: { $0.id == id }) else { throw RevertError.gone }
-        let now = URL(fileURLWithPath: list[i].to)
-        guard FileManager.default.fileExists(atPath: now.path) else { throw RevertError.gone }
+        guard let now = list[i].current else { throw RevertError.gone }
         // Straight back to how this entry found it, even if the name changed again since (a pill edit, ↻).
         let back: URL
         do { back = try Rename.restore(now, to: URL(fileURLWithPath: list[i].from)) }
@@ -140,8 +162,15 @@ public enum History {
     }
 
     /// The most recent download neatly handled that's still undoable (for the menu's "Undo Last Download").
+    /// Read from the end: the menu asks every time it opens, and the list can hold thousands of entries.
     public static func lastDownload() -> HistoryEntry? {
-        all().last { $0.kind == .download && $0.reverted != true && FileManager.default.fileExists(atPath: $0.to) }
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n").reversed() {
+            guard let e = try? dec.decode(HistoryEntry.self, from: Data(line.utf8)) else { continue }
+            if e.kind == .download, e.reverted != true, e.current != nil { return e }
+        }
+        return nil
     }
 
     /// "Forget my history": the learning log, this list and the last tidy. Settings and rules stay.

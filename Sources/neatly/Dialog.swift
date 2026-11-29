@@ -238,7 +238,10 @@ final class CountdownDialog: NSObject {
         // Back to the app you were in, so your typing goes there again (neatly came forward only for the picker).
         if let before, before != NSRunningApplication.current { before.activate() }
         guard r == .OK, let url = open.url else { return }
-        MainActor.assumeIsolated { done(url) }
+        MainActor.assumeIsolated {
+            FolderAccess.remember(url)   // App Store version, outside your home folder: still allowed after a restart
+            done(url)
+        }
     }
 }
 

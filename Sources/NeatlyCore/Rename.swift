@@ -8,7 +8,42 @@ public enum Rename {
     /// Every earlier (name, folder), oldest first, so Undo goes back one step at a time.
     static let stepsAttr = "dev.neatly.steps"
 
+    /// The file the marks were written for (its file number). Finder's Duplicate, cp and a copy to another disk
+    /// take the marks along, but they are new files: their marks are ignored, and wiped the first time neatly
+    /// marks them. Marks written before 0.6.9 carry no number and are trusted.
+    static let fileAttr = "dev.neatly.file"
+
     struct Step: Codable { let name: String; let folder: String }
+
+    static func number(_ url: URL) -> UInt64? {
+        var st = stat()
+        guard stat(url.path, &st) == 0 else { return nil }
+        return UInt64(st.st_ino)
+    }
+
+    /// File numbers that last: APFS and Mac OS Extended. On other disks (FAT and exFAT drives, some servers) a
+    /// file's number can change when it's renamed, so there it says nothing about copies.
+    public static func lasting(_ url: URL) -> Bool {
+        var fs = statfs()
+        guard statfs(url.deletingLastPathComponent().path, &fs) == 0 else { return false }
+        let type = withUnsafeBytes(of: fs.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return type == "apfs" || type == "hfs"
+    }
+
+    /// Carries marks that were written for another file?
+    public static func isCopy(_ url: URL) -> Bool {
+        guard let s = rawRead(url, fileAttr), let n = UInt64(s), let mine = number(url) else { return false }
+        return n != mine && lasting(url)
+    }
+
+    /// About to write marks: a copy's borrowed marks go first, then the file is stamped as theirs.
+    static func claim(_ url: URL) {
+        if isCopy(url) {
+            forget(url)
+            for a in [Decision.keepAttr, "dev.filed.keep", "dev.namer.keep"] { removexattr(url.path, a, 0) }
+        }
+        if let n = number(url) { write(url, fileAttr, String(n)) }
+    }
 
     /// A name that's safe to use: ":" shows up as "/" in Finder, a leading "." hides the file, and "/" would be
     /// read as a folder. Everything typed by a person (popup, pill, review window) passes through here.
@@ -43,16 +78,31 @@ public enum Rename {
             n += 1
         }
         if target.standardizedFileURL == url.standardizedFileURL { return url }
+        // Read every mark before moving: a move to another disk makes a new file, whose marks are rewritten below.
         var history = steps(url)
-        let first = originalName(url) == nil
+        let firstName = originalName(url) ?? url.lastPathComponent
+        let firstFolder = originalName(url) == nil ? url.deletingLastPathComponent().path : originalFolder(url)
+        let kept = Decision.hasKeepMark(url)
         try move(url, to: target)
+        claim(target)
         history.append(Step(name: url.lastPathComponent, folder: url.deletingLastPathComponent().path))
         write(target, stepsAttr, (try? JSONEncoder().encode(Array(history.suffix(20)))).map { String(decoding: $0, as: UTF8.self) } ?? "")
-        if first {   // the very first name and folder, kept across repeated renames
-            write(target, attr, url.lastPathComponent)
-            write(target, folderAttr, url.deletingLastPathComponent().path)
-        }
+        // The very first name and folder, kept across repeated renames.
+        write(target, attr, firstName)
+        if let firstFolder { write(target, folderAttr, firstFolder) }
+        if kept { Decision.markKeep(target) }
         return target
+    }
+
+    /// The undo trail after a step back (rewritten whole: a move to another disk made a new file).
+    static func rewrite(_ url: URL, _ history: [Step], _ firstName: String?, _ firstFolder: String?) {
+        write(url, stepsAttr, (try? JSONEncoder().encode(history)).map { String(decoding: $0, as: UTF8.self) } ?? "")
+        if let firstName { write(url, attr, firstName) }
+        if let firstFolder { write(url, folderAttr, firstFolder) }
+    }
+
+    static func originalFolder(_ url: URL) -> String? {
+        read(url, folderAttr) ?? read(url, "dev.filed.original-folder") ?? read(url, "dev.namer.original-folder")
     }
 
     public static func originalName(_ url: URL) -> String? { read(url, attr) ?? read(url, "dev.filed.original-name") ?? read(url, "dev.namer.original-name") }   // + old names
@@ -62,7 +112,12 @@ public enum Rename {
         return list
     }
 
+    /// A mark, unless the file is a copy that only borrowed it.
     static func read(_ url: URL, _ name: String) -> String? {
+        isCopy(url) ? nil : rawRead(url, name)
+    }
+
+    static func rawRead(_ url: URL, _ name: String) -> String? {
         let len = getxattr(url.path, name, nil, 0, 0, 0)
         guard len > 0 else { return nil }
         var buf = [UInt8](repeating: 0, count: len)
@@ -76,7 +131,7 @@ public enum Rename {
     }
 
     static func forget(_ url: URL) {
-        for a in [attr, folderAttr, stepsAttr, "dev.filed.original-name", "dev.filed.original-folder",
+        for a in [attr, folderAttr, stepsAttr, fileAttr, "dev.filed.original-name", "dev.filed.original-folder",
                   "dev.namer.original-name", "dev.namer.original-folder"] { removexattr(url.path, a, 0) }
     }
 
@@ -111,9 +166,10 @@ public enum Rename {
         if let k = history.lastIndex(where: { $0.name == earlier.lastPathComponent && $0.folder == folder }) {
             history = Array(history[..<k])
         } else { history = [] }
+        let firstName = originalName(url), firstFolder = originalFolder(url)
         try move(url, to: earlier)
-        if history.isEmpty { forget(earlier) }
-        else { write(earlier, stepsAttr, (try? JSONEncoder().encode(history)).map { String(decoding: $0, as: UTF8.self) } ?? "") }
+        claim(earlier)
+        if history.isEmpty { forget(earlier) } else { rewrite(earlier, history, firstName, firstFolder) }
         Decision.markKeep(earlier)   // put back on purpose: the watchers mustn't name it again
         return earlier
     }
@@ -126,16 +182,16 @@ public enum Rename {
         if !all, let last = history.popLast() {
             back = last
         } else if let name = originalName(url) {
-            let folder = read(url, folderAttr) ?? read(url, "dev.filed.original-folder") ?? read(url, "dev.namer.original-folder")
-            back = Step(name: name, folder: folder ?? url.deletingLastPathComponent().path)
+            back = Step(name: name, folder: originalFolder(url) ?? url.deletingLastPathComponent().path)
             history = []
         } else if let first = history.first {
             back = first; history = []
         } else { return nil }
         let target = URL(fileURLWithPath: back.folder).appending(path: back.name)
+        let firstName = originalName(url), firstFolder = originalFolder(url)
         try move(url, to: target)
-        if history.isEmpty { forget(target) }
-        else { write(target, stepsAttr, (try? JSONEncoder().encode(history)).map { String(decoding: $0, as: UTF8.self) } ?? "") }
+        claim(target)
+        if history.isEmpty { forget(target) } else { rewrite(target, history, firstName, firstFolder) }
         Decision.markKeep(target)   // put back on purpose: the watchers mustn't name it again
         return target
     }

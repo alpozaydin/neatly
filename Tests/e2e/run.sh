@@ -40,6 +40,7 @@ make() { "$E" --make "$1" "$T/stage" 2>/dev/null | tail -1; }        # a test fi
 arrive() { mv "$1" "$T/dl/"; }                                         # a download finishing = a file appearing
 corr() { python3 -c "import json,sys;d=[json.loads(l) for l in open('$T/data/corrections.jsonl')];print(d[-1].get('$1'))" 2>/dev/null; }
 want() { [ -z "$FILTER" ] || [[ "$1" == *"$FILTER"* ]]; }
+shot() { "$E" --make shot-recipe "$T/stage" >/dev/null 2>&1; mv "$T/stage/Screenshot 2026-10-09 at 11.26.48.png" "$T/shots/"; }
 
 # Warm up: the first run of a new build loads the on-device model (~45 s).
 "$B" --force "$ROOT/Package.swift" >/dev/null 2>&1
@@ -403,6 +404,92 @@ if want shot-german; then setup shot-german; start "none"
     check "a screenshot named in German is named too" 'ls "$T/shots" | grep -q -E "^(smoky|black|chili)"'
     stop; fi
 
+# ─── Open items from the 2026-11-29 bug hunt (0.6.9) ───
+if want dl-batch-close; then setup dl-batch-close; start "batch:close"
+    three; names=$(ls "$T/dl")
+    waitfor 'grep -q "left as is" "$T/log"' 120
+    sleep 2
+    check "closing the group popup (×) changes nothing" '[ "$(ls "$T/dl")" = "$names" ]'
+    check "…and doesn't mark them as names you chose (like closing a single popup)" '! xattr "$T/dl/8812_4471.pdf" | grep -q dev.neatly.keep'
+    stop; fi
+
+if want dl-access-back; then setup dl-access-back
+    f=$(make cs-syllabus); mv "$f" "$T/dl/"                                      # already there
+    chmod 000 "$T/dl"                                                             # not allowed to look (yet)
+    start "dialog:save" 2
+    waitfor 'grep -q "can.t see" "$T/log"' 10
+    chmod 755 "$T/dl"; sleep 6                                                    # allowed now
+    check "allowed later: the files already there aren't new downloads" '! grep -q "  →  \|name ok\|saved as" "$T/log" && [ -f "$T/dl/8812_4471.pdf" ]'
+    arrive "$(make turkcell-invoice)"
+    waitfor 'grep -q "saved as" "$T/log"' 90
+    check "…and the next download is handled as usual" 'grep -q "saved as" "$T/log"'
+    stop; fi
+
+if want shot-access-back; then setup shot-access-back
+    shot; chmod 000 "$T/shots"; start "none"
+    waitfor 'grep -q "can.t see" "$T/log"' 10
+    chmod 755 "$T/shots"; sleep 6
+    check "allowed later: screenshots already there aren't renamed" '[ -f "$T/shots/Screenshot 2026-10-09 at 11.26.48.png" ]'
+    stop; fi
+
+if want shot-burst; then setup shot-burst; start "none" 40                          # each pill stays 40 s
+    "$E" --make shot-recipe "$T/stage" >/dev/null 2>&1; "$E" --make shot-weather "$T/stage" >/dev/null 2>&1
+    mv "$T/stage/Screenshot 2026-10-09 at 11.26.48.png" "$T/shots/"
+    waitfor 'ls "$T/shots" | grep -qv "^Screenshot"' 90                           # named; its pill is up
+    mv "$T/stage/Screenshot 2026-10-11 at 09.20.03.png" "$T/shots/"
+    waitfor '[ "$(ls "$T/shots" | grep -c "^Screenshot")" = "0" ]' 25
+    check "the next screenshot is named while the last one's pill still shows" '[ "$(ls "$T/shots" | grep -c "^Screenshot")" = "0" ]'
+    stop; fi
+
+if want copy-marks; then setup copy-marks
+    printf "Meeting notes\nAgenda: budget review\n" > "$T/stage/IMG_4009.txt"
+    "$B" keep "$T/stage/IMG_4009.txt" >/dev/null
+    cp "$T/stage/IMG_4009.txt" "$T/stage/IMG_4009 copy.txt"                    # like Finder's Duplicate: marks come along
+    check "a copy carries the original's marks along (macOS copies them)" 'xattr "$T/stage/IMG_4009 copy.txt" | grep -q dev.neatly.keep'
+    check "…but they're ignored: the copy isn't treated as named by you" '! "$B" --why --no-model "$T/stage/IMG_4009 copy.txt" | grep -q "you chose"'
+    check "the original stays yours" '"$B" --why --no-model "$T/stage/IMG_4009.txt" | grep -q "you chose"'
+    fi
+
+if want revert-moved; then setup revert-moved; start "dialog:save"
+    arrive "$(make cs-syllabus)"
+    waitfor '[ -f "$T/home/courses-fall26/cs334/cs334-syllabus.pdf" ]' 90
+    stop
+    mv "$T/home/courses-fall26/cs334/cs334-syllabus.pdf" "$T/home/courses-fall26/cs334/my syllabus.pdf"   # renamed later
+    NEATLY_UI_TEST="menu:History…,history:revert0" "$B" --watch "$T/dl" --menubar > "$T/log" 2>&1 & PID=$!; sleep 5; stop
+    check "Revert finds the file after you renamed it" '[ -f "$T/dl/8812_4471.pdf" ] && [ ! -e "$T/home/courses-fall26/cs334/my syllabus.pdf" ]'
+fi
+
+if want revert-other-file; then setup revert-other-file; start "dialog:save"
+    arrive "$(make cs-syllabus)"
+    waitfor '[ -f "$T/home/courses-fall26/cs334/cs334-syllabus.pdf" ]' 90
+    stop
+    rm "$T/home/courses-fall26/cs334/cs334-syllabus.pdf"
+    echo "a different file" > "$T/home/courses-fall26/cs334/cs334-syllabus.pdf"     # another file took the name
+    NEATLY_UI_TEST="menu:History…,history:revert0" "$B" --watch "$T/dl" --menubar > "$T/log" 2>&1 & PID=$!; sleep 5; stop
+    check "Revert never moves a different file that took the name" '[ -f "$T/home/courses-fall26/cs334/cs334-syllabus.pdf" ] && [ ! -e "$T/dl/8812_4471.pdf" ]'
+    check "…and says the file is gone" 'grep -q "Can.t find" "$T/log"'
+fi
+
+if want tidy-locked; then setup tidy-locked
+    printf "Meeting notes\nAgenda: budget review and hiring plan\n" > "$T/stage/scan_0001.txt"
+    chflags uchg "$T/stage/scan_0001.txt"                                          # Locked in Finder
+    NEATLY_UI_TEST="edit0:budget-meeting,rename,done" "$B" tidy "$T/stage/scan_0001.txt" > "$T/log" 2>&1
+    chflags nouchg "$T/stage/scan_0001.txt"
+    check "a locked file isn't renamed, and the window says so" '[ -f "$T/stage/scan_0001.txt" ] && grep -q "couldn.t rename scan_0001" "$T/log"'
+fi
+
+if want import-data; then setup import-data; mkdir -p "$T/old"
+    printf '{"separator":" ","lowercase":false,"learnedFrom":0,"examples":[],"rules":{"learn.northfield.edu":"%s"}}\n' "$T/home/courses-fall26" > "$T/old/style.json"
+    printf '{"date":"2026-10-01T10:00:00Z","original":"8812_4471.pdf","suggested":"cs334-syllabus","chosen":"os-syllabus","via":"model"}\n' > "$T/old/corrections.jsonl"
+    printf '{"id":"6F1D2C3B-0000-4000-8000-000000000001","date":"2026-10-01T10:00:00Z","kind":"download","from":"/a/8812_4471.pdf","to":"/b/os-syllabus.pdf"}\n' > "$T/old/history.jsonl"
+    "$B" import-data "$T/old" > "$T/log" 2>&1
+    check "moving from the website version: your rules come over" 'grep -q "learn.northfield.edu" "$T/data/style.json"'
+    check "…and the names you chose, and History" 'grep -q os-syllabus "$T/data/corrections.jsonl" && grep -q 6F1D2C3B "$T/data/history.jsonl"'
+    check "…while this copy's own style stays" 'grep -q "\"separator\" : \"-\"" "$T/data/style.json"'
+    "$B" import-data "$T/old" > "$T/log2" 2>&1
+    check "…and nothing comes over twice" '[ "$(grep -c os-syllabus "$T/data/corrections.jsonl")" = 1 ] && grep -q "nothing to import" "$T/log2"'
+fi
+
 # ─── How browsers really download ───
 if want dl-firefox; then setup dl-firefox; start "dialog:save"
     # Firefox: an EMPTY file with the final name + a .part it writes into, then the .part replaces the empty one.
@@ -453,7 +540,6 @@ if want dl-no-access; then setup dl-no-access
     chmod 755 "$T/dl"; stop; fi
 
 # ─── Screenshots ────────────────────────────────────────────────────────────
-shot() { "$E" --make shot-recipe "$T/stage" >/dev/null 2>&1; mv "$T/stage/Screenshot 2026-10-09 at 11.26.48.png" "$T/shots/"; }
 
 if want shot-keep; then setup shot-keep; start "none"
     shot; waitfor 'ls "$T/shots" | grep -qv "^Screenshot"' 90

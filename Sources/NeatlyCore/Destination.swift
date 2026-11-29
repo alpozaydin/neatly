@@ -155,6 +155,8 @@ public enum Destination {
 
     /// Folder list, rebuilt at most every few minutes: scanning ~/ for every download is wasted work.
     public static func cachedIndex(maxAge: TimeInterval = 600) -> [Folder] { IndexCache.shared.get(maxAge: maxAge) }
+    /// Folders became readable (the App Store version was just allowed in): look again on the next download.
+    public static func forgetIndex() { IndexCache.shared.reset() }
 
     /// The naming style of the files already in `folder` (separator, case, suffix), if at least 3 of them
     /// look hand-named. New files then match their neighbours instead of a global default.
@@ -188,7 +190,7 @@ public enum Destination {
 
     /// "~/courses-fall26/cs315" for display.
     public static func pretty(_ url: URL) -> String {
-        url.path.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~")
+        url.path.replacingOccurrences(of: Home.real.path, with: "~")   // the real home, also in the App Store version
     }
 }
 
@@ -213,4 +215,5 @@ final class IndexCache: @unchecked Sendable {
         if Date().timeIntervalSince(built) > maxAge { folders = Destination.index(); built = Date() }
         return folders
     }
+    func reset() { lock.lock(); built = .distantPast; lock.unlock() }
 }

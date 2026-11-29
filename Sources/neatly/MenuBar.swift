@@ -51,6 +51,8 @@ final class MenuBar: NSObject, NSMenuDelegate, NSWindowDelegate {
         let status = NSMenuItem(title: paused ? "Paused" : "Naming downloads and screenshots", action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
+        // App Store version after "Not Now": screenshots and folder ideas wait for this.
+        if !FolderAccess.granted { menu.addItem(entry("Allow neatly to See Your Files…", #selector(allowFiles))) }
         menu.addItem(entry("Open neatly…", #selector(openHome)))
         menu.addItem(.separator())
         menu.addItem(entry("Rename Desktop Files…", #selector(tidyDesktop)))
@@ -138,6 +140,9 @@ final class MenuBar: NSObject, NSMenuDelegate, NSWindowDelegate {
         } else {
             p.arguments = ["tidy"] + flags + paths
         }
+        // App Store version: what you dropped or picked outside your home folder, the review window may open too.
+        let access = FolderAccess.handOver(paths)
+        if !access.isEmpty { p.environment = ProcessInfo.processInfo.environment.merging(access) { $1 } }
         do { try p.run(); tidyRuns[key] = p } catch {
             print("menu: couldn't open the review window: \(error)")
             Notice.show("Couldn't open the review window for these files.", icon: "exclamationmark.triangle.fill")
@@ -145,6 +150,8 @@ final class MenuBar: NSObject, NSMenuDelegate, NSWindowDelegate {
     }
 
     @objc func openHome() { HomeWindow.shared.show() }
+
+    @objc func allowFiles() { FolderAccess.askNow() }
 
     @objc func tidyDesktop() { tidy([screenshotFolder().path]) }
 
@@ -164,7 +171,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSWindowDelegate {
         let picked: (NSApplication.ModalResponse) -> Void = { [weak self] r in
             MainActor.assumeIsolated {
                 self?.folderPicker = nil
-                if r == .OK, let url = open.url { self?.tidy([url.path]) }
+                if r == .OK, let url = open.url { FolderAccess.remember(url); self?.tidy([url.path]) }
             }
         }
         // From the neatly window: a sheet on it, so it's right there. Otherwise its own window

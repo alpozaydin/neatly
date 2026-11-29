@@ -13,12 +13,14 @@ public enum Decision: Sendable, Equatable {
     static let keepAttr = "dev.neatly.keep"
 
     public static func markKeep(_ url: URL) {
+        Rename.claim(url)   // a copy's borrowed marks go first
         let v: [UInt8] = [49]   // "1"
         _ = setxattr(url.path, keepAttr, v, v.count, 0, 0)
     }
 
+    /// Only the file's own mark counts: a copy (Finder's Duplicate, cp) carries its original's mark along.
     public static func hasKeepMark(_ url: URL) -> Bool {
-        ([keepAttr] + ["dev.filed.keep", "dev.namer.keep"]).contains { getxattr(url.path, $0, nil, 0, 0, 0) > 0 }   // + old names
+        !Rename.isCopy(url) && ([keepAttr] + ["dev.filed.keep", "dev.namer.keep"]).contains { getxattr(url.path, $0, nil, 0, 0, 0) > 0 }   // + old names
     }
 
     /// `explicit` = the user asked for this file (hotkey / CLI --force): only their own keep mark stops us.

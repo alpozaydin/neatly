@@ -38,7 +38,7 @@ let openedAsApp = args.isEmpty
 if args.isEmpty { args = ["--watch", Home.real.appending(path: "Downloads").path, "--ask", "--screenshots", "--menubar"] }
 #endif
 FolderAccess.resume()   // App Store version: the folder permission you gave (every process, Tidy windows too)
-let version = "0.6.8"
+let version = "0.6.9"
 if (args.isEmpty && !AppBundle.isRunningInside) || args.contains("-h") || args.contains("--help") { print(usage); exit(0) }
 if args.first == "--version" { print("neatly \(version)"); exit(0) }
 
@@ -69,6 +69,14 @@ if args.first == "learn" {
     }
     try saved.save()
     print("saved to \(StyleProfile.fileURL.path.replacingOccurrences(of: home, with: "~"))")
+    exit(0)
+}
+
+// Bring over another copy's style, rules, chosen names and History (the App Store version does this by itself once).
+if args.first == "import-data" {
+    let from = args.count > 1 ? Home.expand(args[1]) : DataImport.websiteVersionFolder
+    let got = DataImport.merge(from: from, into: Correction.fileURL.deletingLastPathComponent())
+    print(got.isEmpty ? "nothing to import" : "imported: " + got.joined(separator: ", "))
     exit(0)
 }
 
@@ -462,9 +470,17 @@ func isScreenshot(_ name: String) -> Bool {
 /// Screenshots are named the moment they're taken, in place: no popup, no folder question. A pill shows the
 /// new name with Undo. The app you were in when you took it is remembered (for the optional "… in Safari").
 @MainActor func watchScreenshots(_ dir: URL) async {
+    // Not allowed to look (the App Store version before you allow it): say so in the neatly window, keep checking.
+    // Once allowed, the screenshots already there are old ones, not new.
+    var blind = false, regained = false
     func listing() -> [String: Int] {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else {
+            if !blind { blind = true; noAccess.insert(dir.path); print("neatly can't see \(dir.path) (screenshots): no permission") }
+            return [:]
+        }
+        if blind { blind = false; regained = true; noAccess.remove(dir.path); print("access to \(dir.path) is back") }
         var out: [String: Int] = [:]
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] where isScreenshot(name) {
+        for name in names where isScreenshot(name) {
             out[name] = (try? FileManager.default.attributesOfItem(atPath: dir.appending(path: name).path)[.size] as? Int) ?? -1
         }
         return out
@@ -479,9 +495,13 @@ func isScreenshot(_ name: String) -> Bool {
         // Screenshots go somewhere else now (⌘⇧5 → Options, or System Settings): watch the new folder.
         if Date().timeIntervalSince(checked) > 5 {
             checked = Date()
-            if screenshotFolder().standardizedFileURL != dir.standardizedFileURL { print("screenshots now go elsewhere"); return }
+            if screenshotFolder().standardizedFileURL != dir.standardizedFileURL {
+                noAccess.remove(dir.path)   // not this folder's problem any more
+                print("screenshots now go elsewhere"); return
+            }
         }
         let now = listing()
+        if regained { regained = false; seen = Set(now.keys); pending = [:]; continue }
         pending = pending.filter { now[$0.key] != nil }   // gone before it settled: stop waiting for it (else: polling forever)
         for (name, size) in now.sorted(by: { $0.key < $1.key }) where !seen.contains(name) {   // in the order you took them
             guard let p = pending[name], p.size == size else {
@@ -505,45 +525,55 @@ func isScreenshot(_ name: String) -> Bool {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.writeObjects([img])
             }
-            // The pill: keep, change the name, ask for another one (up to 3 times), or undo.
-            var file = renamed, shown = s.name, rejected: [String] = []
-            var chosen: String? = s.name, byYou = false
-            pill: while true {
-                let reply = await InApp.pill(name: shown, file: file, seconds: max(timeout, 4))
-                switch reply {
-                case "undo":
-                    if let back = try? Rename.undo(file, all: true) { Decision.markKeep(back); seen.insert(back.lastPathComponent) }
-                    chosen = nil; byYou = true
-                    print("   undone")
-                    break pill
-                case "redo" where rejected.count < 3:
-                    rejected.append(shown)
-                    var alt = neatly; alt.avoid = rejected
-                    guard case .suggested(let s2) = await alt.suggest(for: file, explicit: true, app: p.app),
-                          let moved = try? Rename.apply(file, to: s2.name) else { print("   no other name found"); byYou = true; break pill }
-                    seen.insert(moved.lastPathComponent)
-                    file = moved; shown = s2.name; chosen = s2.name
-                    print("   another name: \(moved.lastPathComponent)")
-                case let r where r.hasPrefix("rename\t"):
-                    let typed = String(r.dropFirst(7))
-                    if let moved = try? Rename.apply(file, to: typed) { seen.insert(moved.lastPathComponent); file = moved }
-                    Decision.markKeep(file)
-                    chosen = typed; byYou = true
-                    print("   you named it: \(file.lastPathComponent)")
-                    break pill
-                default:
-                    if !rejected.isEmpty { byYou = true }   // you asked for another name and kept it
-                    break pill
-                }
-            }
-            if chosen != nil { History.add(HistoryEntry(kind: .screenshot, from: url, to: file, auto: !byYou)) }
-            let ev = s.evidence
-            // Your edits (and undos) teach future names; a pill that just timed out doesn't.
-            Correction(original: name, suggested: s.name, chosen: chosen ?? "", via: s.via, source: nil, title: ev.headline,
-                       auto: byYou ? nil : true, context: String(gist(ev).prefix(300))).save()
+            // The pill runs on its own: the next screenshot is named (and copied) right away, its pill shown under
+            // this one, instead of waiting until this pill is gone.
+            Task { @MainActor in await screenshotPill(name: name, url: url, renamed: renamed, s, app: p.app) }
         }
+        seen.formUnion(ShotNames.given); ShotNames.given.removeAll()
         seen.formIntersection(now.keys)
     }
+}
+
+/// Names a screenshot's pill gave back (Undo restores "Screenshot …"): the watcher must not name them again.
+@MainActor enum ShotNames { static var given = Set<String>() }
+
+/// The pill for one named screenshot: keep, change the name, ask for another one (up to 3 times), or undo.
+@MainActor func screenshotPill(name: String, url: URL, renamed: URL, _ s: Suggestion, app: String?) async {
+    var file = renamed, shown = s.name, rejected: [String] = []
+    var chosen: String? = s.name, byYou = false
+    pill: while true {
+        let reply = await InApp.pill(name: shown, file: file, seconds: max(timeout, 4))
+        switch reply {
+        case "undo":
+            if let back = try? Rename.undo(file, all: true) { Decision.markKeep(back); ShotNames.given.insert(back.lastPathComponent) }
+            chosen = nil; byYou = true
+            print("   undone")
+            break pill
+        case "redo" where rejected.count < 3:
+            rejected.append(shown)
+            var alt = neatly; alt.avoid = rejected
+            guard case .suggested(let s2) = await alt.suggest(for: file, explicit: true, app: app),
+                  let moved = try? Rename.apply(file, to: s2.name) else { print("   no other name found"); byYou = true; break pill }
+            ShotNames.given.insert(moved.lastPathComponent)
+            file = moved; shown = s2.name; chosen = s2.name
+            print("   another name: \(moved.lastPathComponent)")
+        case let r where r.hasPrefix("rename\t"):
+            let typed = String(r.dropFirst(7))
+            if let moved = try? Rename.apply(file, to: typed) { ShotNames.given.insert(moved.lastPathComponent); file = moved }
+            Decision.markKeep(file)
+            chosen = typed; byYou = true
+            print("   you named it: \(file.lastPathComponent)")
+            break pill
+        default:
+            if !rejected.isEmpty { byYou = true }   // you asked for another name and kept it
+            break pill
+        }
+    }
+    if chosen != nil { History.add(HistoryEntry(kind: .screenshot, from: url, to: file, auto: !byYou)) }
+    let ev = s.evidence
+    // Your edits (and undos) teach future names; a pill that just timed out doesn't.
+    Correction(original: name, suggested: s.name, chosen: chosen ?? "", via: s.via, source: nil, title: ev.headline,
+               auto: byYou ? nil : true, context: String(gist(ev).prefix(300))).save()
 }
 
 // Watch mode: poll once a second; a file is "done" when its size stops changing.
@@ -564,14 +594,18 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
     let dir = URL(fileURLWithPath: ((args.first ?? "~/Downloads") as NSString).expandingTildeInPath)
     let skip: Set<String> = ["crdownload", "download", "part", "partial"]
     let installers: Set<String> = ["dmg", "pkg", "app", "iso"]   // nothing to file
+    // No permission (you clicked "Don't Allow"): say so, and keep checking — it starts working once allowed.
+    // Then the files already there are old ones, not new downloads.
+    var blind = false, regained = false
     func listing() -> [String: Int] {
-        // No permission (you clicked "Don't Allow"): say so, and keep checking — it starts working once allowed.
         let items: [URL]
         do {
             items = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey],
                                                                 options: [.skipsHiddenFiles])
+            if blind { blind = false; regained = true }
             if noAccess.contains(dir.path) { noAccess.remove(dir.path); print("access to \(dir.path) is back") }
         } catch {
+            blind = true
             if !noAccess.contains(dir.path) {
                 noAccess.insert(dir.path)
                 print("neatly can't see \(dir.path): no permission. Allow it in System Settings → Privacy & Security → Files and Folders → neatly.")
@@ -616,6 +650,11 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
             warmed = Date(); Task.detached { Neatly.prewarm() }
         }
         var now = listing()
+        if regained {
+            regained = false; seen = Set(now.keys); pending = [:]; sizeSince = [:]
+            numbers = [:]; for n in seen { numbers[n] = fileNumber(n) }
+            continue
+        }
         var ready: [String] = []
         // Gone before it settled (a temporary file, renamed or deleted within seconds): stop waiting for it, or the
         // watcher keeps polling every 0.15 s forever.
@@ -811,6 +850,9 @@ if watch {
     try? FileManager.default.createDirectory(at: logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
     if !headless { freopen(logFile.path, "a", stdout); setvbuf(stdout, nil, _IOLBF, 0) }
     FolderAccess.ensure()
+    FolderAccess.importOnce()   // allowed in an earlier version: what the website version knew comes over now
+    // The alert above explained the one permission there is: no "macOS asks next" step in the neatly window.
+    Welcome.finish()
     LoginItem.offerOnce()
     #endif
     if menuBar { MenuBar.shared.start() }

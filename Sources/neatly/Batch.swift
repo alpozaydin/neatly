@@ -12,7 +12,7 @@ import SwiftUI
 /// With "Keep Original" chosen in the window, no answer = nothing changes.
 ///
 /// Answers with one line: "folder\t<folder name>\t<where, empty = Downloads>\t<user|picked>", "rename\t<auto|user>",
-/// "keep" or "keep\tauto" (nobody answered).
+/// "keep", "keep\tauto" (nobody answered) or "keep\tclosed" (closed with ×: no change, like a single popup).
 @MainActor
 final class BatchModel: ObservableObject {
     @Published var folderName: String
@@ -84,7 +84,7 @@ final class BatchDialog: NSObject {
         uiTest()
     }
 
-    /// NEATLY_UI_TEST="batch:folder" | "batch:folder:<name>" | "batch:place:<where>" | "batch:rename" | "batch:keep" | "batch:wait"
+    /// NEATLY_UI_TEST="batch:folder" | "batch:folder:<name>" | "batch:place:<where>" | "batch:rename" | "batch:keep" | "batch:close" | "batch:wait"
     func uiTest() {
         guard let t = ProcessInfo.processInfo.environment["NEATLY_UI_TEST"], t.hasPrefix("batch:") else { return }
         let step = String(t.dropFirst(6))
@@ -94,6 +94,7 @@ final class BatchDialog: NSObject {
             if step.hasPrefix("place:") { self.model.location = URL(fileURLWithPath: String(step.dropFirst(6))); self.model.picked = true; self.putInFolder() }
             if step == "rename" { self.finish("rename\tuser") }
             if step == "keep" { self.finish("keep") }
+            if step == "close" { self.closed() }
             if step.hasPrefix("snapshot=") { self.snapshot(String(step.dropFirst(9))) }
         }
     }
@@ -152,7 +153,8 @@ final class BatchDialog: NSObject {
         done(line)
     }
 
-    @objc func closed() { finish("keep") }
+    /// Closed with × (or ⌘W): change nothing and decide nothing, the same as closing a single download's popup.
+    @objc func closed() { finish("keep\tclosed") }
 
     func chooseFolder() {
         pause()
@@ -365,6 +367,7 @@ enum BatchName {
         naming.cancel()
         // Nobody answered: leave them alone, but don't record "you chose these names" either.
         if parts.count > 1, parts[1] == "auto" { print("   no answer, left as is"); return }
+        if parts.count > 1, parts[1] == "closed" { print("   closed, left as is"); return }
         files.forEach { Decision.markKeep($0) }
         print("   left as is")
         return
