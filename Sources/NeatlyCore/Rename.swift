@@ -26,19 +26,18 @@ public enum Rename {
     /// The undo information is written only once the move succeeded, so a failed rename leaves no trace.
     @discardableResult
     public static func apply(_ url: URL, to rawStem: String, in folder: URL? = nil) throws -> URL {
-        let stem = clean(rawStem)
-        guard !stem.isEmpty else { throw CocoaError(.fileWriteInvalidFileName) }
         let ext = url.pathExtension
+        var stem = clean(rawStem)
+        // Typed with the extension ("my report.pdf"): don't make it "my report.pdf.pdf".
+        if !ext.isEmpty, stem.lowercased().hasSuffix("." + ext.lowercased()), stem.count > ext.count + 1 {
+            stem = String(stem.dropLast(ext.count + 1)).trimmingCharacters(in: .whitespaces)
+        }
+        guard !stem.isEmpty else { throw CocoaError(.fileWriteInvalidFileName) }
         let dir = folder ?? url.deletingLastPathComponent()
         if folder != nil { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         var target = dir.appending(path: ext.isEmpty ? stem : "\(stem).\(ext)")
         var n = 2
         // Never overwrite — but "Report.txt" → "report.txt" on a case-insensitive disk is the same file, not a clash.
-        func sameFile(_ a: URL, _ b: URL) -> Bool {
-            let ia = try? a.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
-            let ib = try? b.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
-            return ia != nil && ia?.isEqual(ib) == true
-        }
         while FileManager.default.fileExists(atPath: target.path), !sameFile(target, url) {
             target = dir.appending(path: ext.isEmpty ? "\(stem)-\(n)" : "\(stem)-\(n).\(ext)")
             n += 1
@@ -46,14 +45,7 @@ public enum Rename {
         if target.standardizedFileURL == url.standardizedFileURL { return url }
         var history = steps(url)
         let first = originalName(url) == nil
-        if target.path != url.path, FileManager.default.fileExists(atPath: target.path) {
-            // Only the letter case changes: go through a temporary name, or the move would see "already exists".
-            let temp = dir.appending(path: ".neatly-\(UUID().uuidString)")
-            try FileManager.default.moveItem(at: url, to: temp)
-            try FileManager.default.moveItem(at: temp, to: target)
-        } else {
-            try FileManager.default.moveItem(at: url, to: target)
-        }
+        try move(url, to: target)
         history.append(Step(name: url.lastPathComponent, folder: url.deletingLastPathComponent().path))
         write(target, stepsAttr, (try? JSONEncoder().encode(Array(history.suffix(20)))).map { String(decoding: $0, as: UTF8.self) } ?? "")
         if first {   // the very first name and folder, kept across repeated renames
@@ -88,6 +80,44 @@ public enum Rename {
                   "dev.namer.original-name", "dev.namer.original-folder"] { removexattr(url.path, a, 0) }
     }
 
+    /// The same file under two names? ("Report.txt" and "report.txt" on a case-insensitive disk.)
+    static func sameFile(_ a: URL, _ b: URL) -> Bool {
+        let ia = try? a.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+        let ib = try? b.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+        return ia != nil && ia?.isEqual(ib) == true
+    }
+
+    /// Move, never overwriting another file. Only the letter case changes: go through a temporary name, or the move
+    /// would see "already exists".
+    static func move(_ url: URL, to target: URL) throws {
+        if target.path != url.path, FileManager.default.fileExists(atPath: target.path) {
+            guard sameFile(target, url) else {
+                throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: target.path])
+            }
+            let temp = target.deletingLastPathComponent().appending(path: ".neatly-\(UUID().uuidString)")
+            try FileManager.default.moveItem(at: url, to: temp)
+            try FileManager.default.moveItem(at: temp, to: target)
+        } else {
+            try FileManager.default.moveItem(at: url, to: target)
+        }
+    }
+
+    /// Put a file back to an earlier name and folder (History's Revert), skipping any steps since (a name you
+    /// typed in the pill, another suggestion). Works without the undo marks too (a read-only file can't keep them).
+    @discardableResult
+    public static func restore(_ url: URL, to earlier: URL) throws -> URL {
+        var history = steps(url)
+        let folder = earlier.deletingLastPathComponent().path
+        if let k = history.lastIndex(where: { $0.name == earlier.lastPathComponent && $0.folder == folder }) {
+            history = Array(history[..<k])
+        } else { history = [] }
+        try move(url, to: earlier)
+        if history.isEmpty { forget(earlier) }
+        else { write(earlier, stepsAttr, (try? JSONEncoder().encode(history)).map { String(decoding: $0, as: UTF8.self) } ?? "") }
+        Decision.markKeep(earlier)   // put back on purpose: the watchers mustn't name it again
+        return earlier
+    }
+
     /// Undo the last rename (one step back). `all`: straight back to the very first name and folder.
     @discardableResult
     public static func undo(_ url: URL, all: Bool = false) throws -> URL? {
@@ -103,12 +133,10 @@ public enum Rename {
             back = first; history = []
         } else { return nil }
         let target = URL(fileURLWithPath: back.folder).appending(path: back.name)
-        guard !FileManager.default.fileExists(atPath: target.path) else {
-            throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: target.path])
-        }
-        try FileManager.default.moveItem(at: url, to: target)
+        try move(url, to: target)
         if history.isEmpty { forget(target) }
         else { write(target, stepsAttr, (try? JSONEncoder().encode(history)).map { String(decoding: $0, as: UTF8.self) } ?? "") }
+        Decision.markKeep(target)   // put back on purpose: the watchers mustn't name it again
         return target
     }
 }

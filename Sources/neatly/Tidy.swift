@@ -61,9 +61,12 @@ final class TidyWindow: NSObject, NSWindowDelegate {
         w.minSize = NSSize(width: 560, height: 420)
         w.contentView = NSHostingView(rootView: TidyView(model: model))
         window = w
+        installMainMenu()   // ⌘V / ⌘A in the name fields, ⌘W to close
         if !headless {
+            w.collectionBehavior = [.moveToActiveSpace]   // on the desktop you're looking at
             w.center()
             w.makeKeyAndOrderFront(nil)
+            w.orderFrontRegardless()   // even if macOS doesn't let this new window come forward
             NSApp.activate()
         }
         Task { await model.nameAll() }
@@ -217,13 +220,14 @@ final class TidyModel: ObservableObject {
             let outcome = await n.suggest(for: url, explicit: true, within: .seconds(30))
             print("tidy: \(url.lastPathComponent) → \(outcome) in \(Int(Date().timeIntervalSince(t1) * 1000)) ms")
             update(url) { item in
+                let typed = item.name != item.stem   // you typed a name before neatly got here: yours stays
                 switch outcome {
                 case .suggested(let s):
                     item.suggestion = s.name
-                    item.name = s.name
+                    if !typed { item.name = s.name }
                     item.state = .named
                 case .kept(let why), .unsure(let why):
-                    item.checked = false
+                    if !typed { item.checked = false }
                     item.state = .noIdea(Self.plain(why, url: url))
                 }
             }
@@ -322,7 +326,7 @@ struct TidyView: View {
     }
 
     var rows: some View {
-        VStack(spacing: 8) {
+        LazyVStack(spacing: 8) {   // lazy: a folder with thousands of files only builds the rows on screen
             if model.forPicture {   // a picture has no scrolling: the first rows, so the header stays in view
                 ForEach(Array(model.items.indices.prefix(4)), id: \.self) { i in Row(item: $model.items[i], model: model) }
             } else {

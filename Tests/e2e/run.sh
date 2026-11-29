@@ -350,6 +350,59 @@ if want dl-burst; then setup dl-burst; start "batch:rename"
     # or the next tests wait behind them (a real burst finishes normally — nobody kills neatly halfway).
     sleep 25; fi
 
+# ─── Everyday cases found in the 2026-11-29 bug hunt ───
+if want dl-finder-rename; then setup dl-finder-rename
+    f=$(make cs-syllabus); mv "$f" "$T/dl/"; old=$(ls "$T/dl")                   # already there when neatly starts
+    start "dialog:wait" 2
+    mv "$T/dl/$old" "$T/dl/scan 2.pdf"                                            # you rename it in Finder
+    sleep 8
+    check "a file you rename yourself isn't a new download: your name stays" '[ -f "$T/dl/scan 2.pdf" ]'
+    check "…and it's marked as yours" 'xattr "$T/dl/scan 2.pdf" | grep -q dev.neatly.keep'
+    stop; fi
+
+if want dl-typed-ext; then setup dl-typed-ext; start "dialog:edit:my report.pdf"
+    arrive "$(make cs-syllabus)"
+    waitfor 'grep -q "saved as" "$T/log"' 90
+    check "a typed extension isn't doubled" 'find "$T/home" "$T/dl" -name "my report.pdf" | grep -q . && ! find "$T/home" "$T/dl" -name "*.pdf.pdf" | grep -q .'
+    stop; fi
+
+if want dl-typed-slash; then setup dl-typed-slash; start "dialog:edit:Invoice 11/2026"
+    arrive "$(make cs-syllabus)"
+    waitfor 'grep -q "saved as" "$T/log"' 90
+    check "a slash in a typed name stays part of the name (not a folder)" 'find "$T/home" "$T/dl" -name "Invoice 11-2026.pdf" | grep -q .'
+    stop; fi
+
+if want dl-undo-sticks; then setup dl-undo-sticks; start "dialog:save" 2
+    arrive "$(make cs-syllabus)"
+    waitfor '[ -f "$T/home/courses-fall26/cs334/cs334-syllabus.pdf" ]' 90
+    "$B" undo "$T/home/courses-fall26/cs334/cs334-syllabus.pdf" >/dev/null
+    sleep 10
+    check "after Undo the file isn't named and moved again" '[ -f "$T/dl/8812_4471.pdf" ] && [ ! -e "$T/home/courses-fall26/cs334/cs334-syllabus.pdf" ]'
+    check "…because Undo marks it as yours (screenshots and Tidy rely on that)" 'xattr "$T/dl/8812_4471.pdf" | grep -q dev.neatly.keep'
+    stop; fi
+
+if want dl-temp-file; then setup dl-temp-file
+    for i in $(seq 1 2000); do echo x > "$T/dl/old-$i.txt"; done                   # a full Downloads folder
+    start "dialog:save"
+    echo hi > "$T/dl/tmp-123.txt"; sleep 0.5; rm "$T/dl/tmp-123.txt"             # a temporary file, gone within a second
+    sleep 4; c1=$(ps -o time= -p $PID); sleep 10; c2=$(ps -o time= -p $PID)
+    secs() { echo "$1" | awk -F: '{ if (NF == 3) print $1 * 3600 + $2 * 60 + $3; else print $1 * 60 + $2 }'; }
+    check "a file gone before it settled doesn't keep the watcher busy" '[ "$(echo "$(secs $c2) - $(secs $c1) < 3" | bc)" = 1 ]'
+    stop; fi
+
+if want undo-marks-yours; then setup undo-marks-yours
+    f=$(make cs-syllabus); "$B" --apply "$f" >/dev/null 2>&1                     # renamed without a popup (CLI, review window)
+    named=$(ls "$T/stage"/*.pdf | head -1); "$B" undo "$named" >/dev/null
+    check "Undo marks the old name as yours, so the watchers don't name it again" 'xattr "$f" 2>/dev/null | grep -q dev.neatly.keep'
+    fi
+
+if want shot-german; then setup shot-german; start "none"
+    "$E" --make shot-recipe "$T/stage" >/dev/null 2>&1
+    mv "$T/stage/Screenshot 2026-10-09 at 11.26.48.png" "$T/shots/Bildschirmfoto 2026-10-09 um 11.26.48.png"
+    waitfor 'ls "$T/shots" | grep -qv "^Bildschirmfoto"' 90
+    check "a screenshot named in German is named too" 'ls "$T/shots" | grep -q -E "^(smoky|black|chili)"'
+    stop; fi
+
 # ─── How browsers really download ───
 if want dl-firefox; then setup dl-firefox; start "dialog:save"
     # Firefox: an EMPTY file with the final name + a .part it writes into, then the .part replaces the empty one.

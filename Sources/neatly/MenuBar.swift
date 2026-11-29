@@ -113,8 +113,17 @@ final class MenuBar: NSObject, NSMenuDelegate, NSWindowDelegate {
 
     // MARK: Actions
 
+    private var tidyRuns: [String: Process] = [:]
+
     /// Tidy runs as its own window/process, so the watchers keep going.
     func tidy(_ paths: [String]) {
+        // Already reviewing these files? Bring that window forward instead of opening a second one.
+        let key = paths.sorted().joined(separator: "\n")
+        if let running = tidyRuns[key], running.isRunning {
+            NSRunningApplication(processIdentifier: running.processIdentifier)?.activate()
+            return
+        }
+        tidyRuns = tidyRuns.filter { $0.value.isRunning }
         let p = Process()
         p.executableURL = selfExecutable
         var flags: [String] = []
@@ -129,7 +138,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSWindowDelegate {
         } else {
             p.arguments = ["tidy"] + flags + paths
         }
-        do { try p.run() } catch {
+        do { try p.run(); tidyRuns[key] = p } catch {
             print("menu: couldn't open the review window: \(error)")
             Notice.show("Couldn't open the review window for these files.", icon: "exclamationmark.triangle.fill")
         }
@@ -139,16 +148,32 @@ final class MenuBar: NSObject, NSMenuDelegate, NSWindowDelegate {
 
     @objc func tidyDesktop() { tidy([screenshotFolder().path]) }
 
+    private var folderPicker: NSOpenPanel?
+
     @objc func tidyFolder() {
+        // Already open (on another desktop, or behind a window)? Bring that one forward instead of opening another.
+        if let p = folderPicker { NSApp.activate(); p.makeKeyAndOrderFront(nil); p.orderFrontRegardless(); return }
         let open = NSOpenPanel()
         open.canChooseDirectories = true
         open.canChooseFiles = false
         open.prompt = "Rename Files"
         open.message = "Choose a folder: neatly suggests names for its badly named files. Nothing changes until you click Rename."
+        open.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]   // on the desktop you're looking at
+        folderPicker = open
         NSApp.activate()
-        open.begin { [weak self] r in   // not modal: neatly keeps working while the picker is open
-            guard r == .OK, let url = open.url else { return }
-            MainActor.assumeIsolated { self?.tidy([url.path]) }
+        let picked: (NSApplication.ModalResponse) -> Void = { [weak self] r in
+            MainActor.assumeIsolated {
+                self?.folderPicker = nil
+                if r == .OK, let url = open.url { self?.tidy([url.path]) }
+            }
+        }
+        // From the neatly window: a sheet on it, so it's right there. Otherwise its own window
+        // (not modal: neatly keeps working while the picker is open).
+        if let w = HomeWindow.shared.window, w.isVisible, w.isOnActiveSpace, !w.isMiniaturized, w.attachedSheet == nil {
+            open.beginSheetModal(for: w, completionHandler: picked)
+        } else {
+            open.begin(completionHandler: picked)
+            open.orderFrontRegardless()
         }
     }
 
@@ -379,4 +404,36 @@ enum FinderHandoff {
         NSApp.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
                                            windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)!, atStart: false)
     }
+}
+
+/// The app's main menu. neatly lives in the menu bar, but text fields get ⌘C / ⌘V / ⌘A / ⌘Z from the Edit menu,
+/// and windows get ⌘W from the Window menu: without them those keys do nothing in the popup, pill and windows.
+/// It shows in the menu bar only while a neatly window is open.
+@MainActor func installMainMenu(quit: Selector = #selector(NSApplication.terminate(_:)), target: AnyObject? = nil) {
+    func item(_ title: String, _ action: Selector?, _ key: String, _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        i.keyEquivalentModifierMask = mods
+        return i
+    }
+    let main = NSMenu()
+    let app = NSMenu(title: "neatly")
+    let q = item("Quit neatly", quit, "q")
+    q.target = target
+    app.addItem(q)
+    let edit = NSMenu(title: "Edit")
+    for i in [item("Undo", Selector(("undo:")), "z"), item("Redo", Selector(("redo:")), "z", [.command, .shift]), .separator(),
+              item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"),
+              item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a")] {
+        edit.addItem(i)
+    }
+    let window = NSMenu(title: "Window")
+    window.addItem(item("Close", #selector(NSWindow.performClose(_:)), "w"))
+    window.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
+    for sub in [app, edit, window] {
+        let holder = NSMenuItem(title: sub.title, action: nil, keyEquivalent: "")
+        holder.submenu = sub
+        main.addItem(holder)
+    }
+    NSApp.mainMenu = main
+    NSApp.windowsMenu = window
 }

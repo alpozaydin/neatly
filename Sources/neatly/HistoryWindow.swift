@@ -38,7 +38,9 @@ final class HistoryWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        if !headless, HomeWindow.shared.window?.isVisible != true { NSApp.setActivationPolicy(.accessory) }
+        if !headless, HomeWindow.shared.window?.isVisible != true, HomeWindow.shared.window?.isMiniaturized != true {
+            NSApp.setActivationPolicy(.accessory)   // (a minimized window keeps its Dock icon)
+        }
     }
 
     /// NEATLY_UI_TEST="history:revert0,history:always0,history:unrule0,history:snapshot=<png>" (0 = newest).
@@ -89,8 +91,10 @@ final class HistoryModel: ObservableObject {
             message = "Put back “\(back.lastPathComponent)” in \(shortFolder(back.deletingLastPathComponent()))."
         } catch History.RevertError.gone {
             message = "Can't find “\(URL(fileURLWithPath: e.to).lastPathComponent)” any more — it was moved or deleted."
-        } catch {
+        } catch History.RevertError.nameTaken {
             message = "Couldn't put it back: a file with the old name is already there."
+        } catch {
+            message = "Couldn't put it back (no permission, or its folder or drive is gone)."
         }
         print("history: \(message)")
         reload()

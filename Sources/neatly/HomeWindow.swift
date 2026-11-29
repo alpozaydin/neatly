@@ -53,7 +53,9 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         Welcome.finish()   // closed without clicking Continue: start anyway (macOS asks for the folders now)
         model.welcomed = true
-        if !headless, HistoryWindow.shared.window?.isVisible != true { NSApp.setActivationPolicy(.accessory) }
+        if !headless, HistoryWindow.shared.window?.isVisible != true, HistoryWindow.shared.window?.isMiniaturized != true {
+            NSApp.setActivationPolicy(.accessory)   // (a minimized window keeps its Dock icon)
+        }
     }
 
     /// NEATLY_UI_TEST="home:length=standard,home:style=title,home:date=on,home:downloads=off,home:screenshots=off,

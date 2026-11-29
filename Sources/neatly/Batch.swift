@@ -51,7 +51,8 @@ final class BatchDialog: NSObject {
                              rename: { [weak self] in self?.finish("rename\tuser") },
                              keep: { [weak self] in self?.finish("keep") },
                              choose: { [weak self] in self?.chooseFolder() },
-                             pause: { [weak self] in self?.pause() })
+                             pause: { [weak self] in self?.pause() },
+                             hover: { [weak self] in self?.hover($0) })
         let host = NSHostingView(rootView: view)
         panel.contentView = host
         panel.titlebarAppearsTransparent = true
@@ -64,9 +65,7 @@ final class BatchDialog: NSObject {
         panel.isReleasedWhenClosed = false
         let size = host.fittingSize
         panel.setContentSize(size)
-        if let screen = NSScreen.main?.visibleFrame {
-            panel.setFrameOrigin(NSPoint(x: screen.maxX - size.width - 16, y: screen.maxY - size.height - 10))
-        }
+        placeTopRight(panel, size: size)   // top-right, like a notification: out of the way of your work
         for f in files.prefix(4) { loadThumbnail(f) }
         NotificationCenter.default.addObserver(self, selector: #selector(closed), name: NSWindow.willCloseNotification, object: panel)
     }
@@ -81,14 +80,7 @@ final class BatchDialog: NSObject {
 
     func present() {
         if !headless { panel.orderFrontRegardless() }
-        if model.counting {
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-                MainActor.assumeIsolated {
-                    self.model.remaining -= 1
-                    if self.model.remaining <= 0 { self.finish(self.model.leave ? "keep\tauto" : "rename\tauto") }
-                }
-            }
-        }
+        if model.counting { startCountdown() }
         uiTest()
     }
 
@@ -118,10 +110,28 @@ final class BatchDialog: NSObject {
         print("batch: snapshot \(path)")
     }
 
+    func startCountdown() {
+        timer?.invalidate()
+        let t = Timer(timeInterval: 1, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                self.model.remaining -= 1
+                if self.model.remaining <= 0 { self.finish(self.model.leave ? "keep\tauto" : "rename\tauto") }
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)   // keeps counting while a menu or an alert is open
+        timer = t
+    }
+
     func pause() {
-        guard timer != nil else { return }
         timer?.invalidate(); timer = nil
         model.counting = false
+    }
+
+    /// Pointer over the popup: hold the countdown; it goes on when the pointer leaves, unless you did something.
+    func hover(_ inside: Bool) {
+        guard model.counting else { return }
+        if inside { timer?.invalidate(); timer = nil }
+        else if timer == nil { model.remaining = max(model.remaining, 5); startCountdown() }
     }
 
     func putInFolder() {
@@ -137,7 +147,9 @@ final class BatchDialog: NSObject {
         NotificationCenter.default.removeObserver(self)
         if let picker = panel.attachedSheet { panel.endSheet(picker) }   // the folder picker goes with the popup
         panel.orderOut(nil)
-        onFinish(line)
+        let done = onFinish
+        onFinish = { _ in }   // it holds this popup: let go, or every popup stays in memory
+        done(line)
     }
 
     @objc func closed() { finish("keep") }
@@ -162,6 +174,7 @@ func cleanFolderName(_ s: String) -> String {
 struct BatchView: View {
     @ObservedObject var model: BatchModel
     let folder: () -> Void, rename: () -> Void, keep: () -> Void, choose: () -> Void, pause: () -> Void
+    var hover: (Bool) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -216,7 +229,7 @@ struct BatchView: View {
         .padding(.horizontal, 20).padding(.top, 28).padding(.bottom, 18)
         .frame(width: 460)
         .background(look.window)
-        .onHover { if $0 { pause() } }
+        .onHover { hover($0) }
     }
 
     var subtitle: String {
@@ -371,7 +384,8 @@ enum BatchName {
         let original = u.deletingPathExtension().lastPathComponent
         let stem = state.names[u] ?? original
         if stem == original && folder == nil { Decision.markKeep(u); continue }   // nothing to change
-        var moved = try? Rename.apply(u, to: stem, in: folder)
+        let into = folder
+        var moved = await offMain { try? Rename.apply(u, to: stem, in: into) }   // off the main thread: may be a big copy
         if moved == nil, let f = folder {   // can't make or write that folder: keep the name, stay in Downloads
             print("   couldn't put files in \(Destination.short(f)): kept in Downloads")
             Notice.show("Couldn't save in \(shortFolder(f)) — kept in Downloads.", icon: "exclamationmark.triangle.fill")
@@ -410,8 +424,13 @@ enum BatchName {
                             downloading: () -> Set<String>) async -> [String] {
     var group = Set(ready)
     var sizes: [String: (size: Int, since: Date)] = [:]
+    var firstSeen: [String: Date] = [:]
     var partial = downloading()
-    func others() -> Bool { listing().keys.contains { !seen.contains($0) && !group.contains($0) } }
+    // Not part of a group: a file neatly already handled or you named (it carries a mark), and a file that has been
+    // growing for a while (AirDrop, a copy, a torrent): it shouldn't hold up the popup for a small download.
+    func handled(_ name: String) -> Bool { Decision.hasKeepMark(dir.appending(path: name)) }
+    func longWrite(_ name: String) -> Bool { firstSeen[name].map { Date().timeIntervalSince($0) > 10 } ?? false }
+    func others() -> Bool { listing().keys.contains { !seen.contains($0) && !group.contains($0) && !handled($0) } }
     if ready.count < 2 && !others() {
         try? await Task.sleep(for: .milliseconds(400))
         if downloading() == partial && !others() { return ready }
@@ -423,13 +442,16 @@ enum BatchName {
         let now = listing()
         let p = downloading()
         if p != partial { partial = p; lastChange = Date() }
-        for (name, size) in now where !seen.contains(name) && !group.contains(name) {
-            guard let was = sizes[name], was.size == size else { sizes[name] = (size, Date()); lastChange = Date(); continue }
+        for (name, size) in now where !seen.contains(name) && !group.contains(name) && !handled(name) {
+            if firstSeen[name] == nil { firstSeen[name] = Date() }
+            guard let was = sizes[name], was.size == size else {
+                sizes[name] = (size, Date()); if !longWrite(name) { lastChange = Date() }; continue
+            }
             // Finished: unchanged since the last look (a browser download), or for 3 s (a copy, a script).
             let fromBrowser = getxattr(dir.appending(path: name).path, "com.apple.metadata:kMDItemWhereFroms", nil, 0, 0, 0) > 0
             if fromBrowser || Date().timeIntervalSince(was.since) >= 3 { group.insert(name) }
         }
-        let unsettled = now.keys.contains { !seen.contains($0) && !group.contains($0) }
+        let unsettled = now.keys.contains { !seen.contains($0) && !group.contains($0) && !handled($0) && !longWrite($0) }
         if !unsettled && Date().timeIntervalSince(lastChange) >= 1.5 { break }
     }
     return Array(group)

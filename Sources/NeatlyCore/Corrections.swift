@@ -111,7 +111,7 @@ public enum History {
         try? (text.isEmpty ? "" : text + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
     }
 
-    public enum RevertError: Error { case gone, nameTaken }
+    public enum RevertError: Error { case gone, nameTaken, failed }
 
     /// Put the file back where and how it was. The file must still be where neatly left it.
     @discardableResult
@@ -120,8 +120,11 @@ public enum History {
         guard let i = list.firstIndex(where: { $0.id == id }) else { throw RevertError.gone }
         let now = URL(fileURLWithPath: list[i].to)
         guard FileManager.default.fileExists(atPath: now.path) else { throw RevertError.gone }
-        guard let back = try? Rename.undo(now) else { throw RevertError.nameTaken }
-        Decision.markKeep(back)   // put back on purpose: never handle it again
+        // Straight back to how this entry found it, even if the name changed again since (a pill edit, ↻).
+        let back: URL
+        do { back = try Rename.restore(now, to: URL(fileURLWithPath: list[i].from)) }
+        catch CocoaError.fileWriteFileExists { throw RevertError.nameTaken }
+        catch { throw RevertError.failed }
         list[i].reverted = true
         save(list)
         return back

@@ -50,7 +50,8 @@ enum FolderAccess {
             p.nameFieldStringValue = Home.real.lastPathComponent
             guard p.runModal() == .OK, let url = p.url else { return }
             // Your home folder, or a folder that contains it.
-            guard Home.real.standardizedFileURL.path.hasPrefix(url.standardizedFileURL.path),
+            let picked = url.standardizedFileURL.path, home = Home.real.standardizedFileURL.path
+            guard home == picked || (home + "/").hasPrefix(picked.hasSuffix("/") ? picked : picked + "/"),
                   let data = try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil,
                                                    relativeTo: nil) else { continue }
             UserDefaults.standard.set(data, forKey: key)
@@ -67,6 +68,8 @@ enum LoginItem {
     static func set(_ on: Bool) {
         do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
         catch { print("login item: \(error.localizedDescription)") }
+        // Turned off in System Settings → Login Items earlier: only you can turn it back on there. Open that page.
+        if on, SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
     /// Asked once, after the folder permission.
     static func offerOnce() {

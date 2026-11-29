@@ -55,7 +55,8 @@ final class CountdownDialog: NSObject {
                               trash: { [weak self] in self?.finish("trash") },
                               choose: { [weak self] in self?.chooseFolder() },
                               pause: { [weak self] in self?.pause() },
-                              renameOnly: { [weak self] in self?.renameOnlyNow() })
+                              renameOnly: { [weak self] in self?.renameOnlyNow() },
+                              hover: { [weak self] in self?.hover($0) })
         let host = NSHostingView(rootView: view)
         panel.contentView = host
         panel.titlebarAppearsTransparent = true
@@ -68,9 +69,7 @@ final class CountdownDialog: NSObject {
         panel.isReleasedWhenClosed = false
         let size = host.fittingSize
         panel.setContentSize(size)
-        if let screen = NSScreen.main?.visibleFrame {   // top-right, like a notification: out of the way of your work
-            panel.setFrameOrigin(NSPoint(x: screen.maxX - size.width - 16, y: screen.maxY - size.height - 10))
-        }
+        placeTopRight(panel, size: size)   // top-right, like a notification: out of the way of your work
         if let path { loadThumbnail(path) }
         NotificationCenter.default.addObserver(self, selector: #selector(closed), name: NSWindow.willCloseNotification, object: panel)
     }
@@ -97,15 +96,20 @@ final class CountdownDialog: NSObject {
     /// Show it and start the countdown. No activating, no key window: the app you're in keeps the keyboard.
     func present() {
         if !headless { panel.orderFrontRegardless() }
-        if model.counting {
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-                MainActor.assumeIsolated {
-                    self.model.remaining -= 1
-                    if self.model.remaining <= 0 { self.timeUp() }
-                }
+        if model.counting { startCountdown() }
+        uiTest()
+    }
+
+    func startCountdown() {
+        timer?.invalidate()
+        let t = Timer(timeInterval: 1, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                self.model.remaining -= 1
+                if self.model.remaining <= 0 { self.timeUp() }
             }
         }
-        uiTest()
+        RunLoop.main.add(t, forMode: .common)   // keeps counting while a menu or an alert is open
+        timer = t
     }
 
     /// NEATLY_UI_TEST="dialog:save" | "dialog:edit:<name>" | "dialog:place:<folder>" | "dialog:keep" | "dialog:trash"
@@ -159,9 +163,16 @@ final class CountdownDialog: NSObject {
 
     /// The person is here: let them take their time.
     func pause() {
-        guard timer != nil else { return }
         timer?.invalidate(); timer = nil
         model.counting = false
+    }
+
+    /// The pointer is over the popup: hold the countdown. It goes on when the pointer leaves, unless you did
+    /// something (typed, picked a folder): passing over it on the way to the menu bar mustn't keep it up forever.
+    func hover(_ inside: Bool) {
+        guard model.counting else { return }
+        if inside { timer?.invalidate(); timer = nil }
+        else if timer == nil { model.remaining = max(model.remaining, 5); startCountdown() }
     }
 
     func finish(_ line: String) {
@@ -171,7 +182,9 @@ final class CountdownDialog: NSObject {
         NotificationCenter.default.removeObserver(self)
         if let picker = panel.attachedSheet { panel.endSheet(picker) }   // the folder picker goes with the popup
         panel.orderOut(nil)
-        onFinish(line)
+        let done = onFinish
+        onFinish = { _ in }   // it holds this popup: let go, or every popup stays in memory
+        done(line)
     }
 
     /// The countdown ran out: keep the new name, or change nothing if that's what you chose.
@@ -218,9 +231,12 @@ final class CountdownDialog: NSObject {
     open.prompt = prompt
     open.message = message
     open.directoryURL = start ?? Home.real
+    let before = NSWorkspace.shared.frontmostApplication
     NSApp.activate()   // you clicked Choose Folder…: now it's fine to come forward, so the picker gets the keyboard
     // Only this popup waits: everything else in neatly (other downloads, screenshots, the menu) keeps running.
     open.beginSheetModal(for: window) { r in
+        // Back to the app you were in, so your typing goes there again (neatly came forward only for the picker).
+        if let before, before != NSRunningApplication.current { before.activate() }
         guard r == .OK, let url = open.url else { return }
         MainActor.assumeIsolated { done(url) }
     }
@@ -230,6 +246,7 @@ struct DialogView: View {
     @ObservedObject var model: DialogModel
     let save: () -> Void, keep: () -> Void, trash: () -> Void, choose: () -> Void, pause: () -> Void
     var renameOnly: () -> Void = {}
+    var hover: (Bool) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -304,7 +321,7 @@ struct DialogView: View {
         .padding(.horizontal, 20).padding(.top, 28).padding(.bottom, 18)
         .frame(width: 440)
         .background(look.window)
-        .onHover { if $0 { pause() } }
+        .onHover { hover($0) }
     }
 
     /// "If you don't answer in 5 s: Rename Only": names the button that the countdown presses.
@@ -413,11 +430,11 @@ final class Toast: NSObject, NSTextFieldDelegate {
         panel.hasShadow = true
         let size = NSSize(width: min(480, max(340, row.fittingSize.width)), height: 56)
         panel.setContentSize(size)
-        if let screen = NSScreen.main?.visibleFrame {   // top-right, just under the menu bar
-            panel.setFrameOrigin(NSPoint(x: screen.maxX - size.width - 16, y: screen.maxY - size.height - 10))
-        }
+        placeTopRight(panel, size: size)   // top-right, like a notification: out of the way of your work
         fx.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                           owner: self, userInfo: nil))
+        NotificationCenter.default.addObserver(self, selector: #selector(resignedKey), name: NSWindow.didResignKeyNotification,
+                                               object: panel)
     }
 
     var onFinish: (String) -> Void = { print($0); fflush(stdout); exit(0) }
@@ -439,15 +456,35 @@ final class Toast: NSObject, NSTextFieldDelegate {
 
     func startTimer() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+        let t = Timer(timeInterval: 1, repeats: true) { _ in
             MainActor.assumeIsolated { self.remaining -= 1; if self.remaining <= 0 { self.commit() } }
         }
+        RunLoop.main.add(t, forMode: .common)   // keeps counting while a menu or an alert is open
+        timer = t
     }
 
-    var editing = false
+    /// You clicked into the name (or typed): no countdown while it has the cursor, even if the pointer leaves.
+    var editing: Bool { editingNow || panel.firstResponder is NSTextView }
+    var editingNow = false
     @objc func mouseEntered(_ event: NSEvent) { timer?.invalidate(); timer = nil }
     @objc func mouseExited(_ event: NSEvent) { if !editing { remaining = max(remaining, 2); startTimer() } }
-    func controlTextDidBeginEditing(_ obj: Notification) { editing = true; timer?.invalidate(); timer = nil }
+    func controlTextDidBeginEditing(_ obj: Notification) { editingNow = true; timer?.invalidate(); timer = nil }
+    /// You clicked somewhere else (another app) without Return: the countdown goes on and then keeps what you typed,
+    /// instead of the pill staying up forever (and holding up the next screenshot).
+    @objc func resignedKey() {
+        editingNow = false
+        guard !finished else { return }
+        remaining = max(remaining, 4); startTimer()
+    }
+    /// Esc while typing: put the name back as it was and let the pill go on.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        field.stringValue = original
+        editingNow = false
+        panel.makeFirstResponder(nil)
+        remaining = max(remaining, 3); startTimer()
+        return true
+    }
 
     /// Return in the field, or time is up: keep the name as it is now.
     @objc func commit() {
@@ -461,8 +498,11 @@ final class Toast: NSObject, NSTextFieldDelegate {
         guard !finished else { return }
         finished = true
         timer?.invalidate(); timer = nil
+        NotificationCenter.default.removeObserver(self)
         panel.orderOut(nil)
-        onFinish(line)
+        let done = onFinish
+        onFinish = { _ in }   // it holds this pill: let go, or every pill stays in memory
+        done(line)
     }
 
     /// NEATLY_UI_TEST="edit:new name" | "redo" | "undo": press the buttons by code, to test the whole path.
@@ -512,6 +552,20 @@ enum InApp {
     }
 }
 
+/// Top-right, just under the menu bar, like a notification, and below any neatly popup or pill already showing
+/// there: a pill must never cover a popup's header (which file it is) or another pill's Undo.
+@MainActor func placeTopRight(_ panel: NSWindow, size: NSSize) {
+    guard let screen = NSScreen.main?.visibleFrame else { return }
+    let shown = NSApp.windows.filter {
+        $0 !== panel && $0.isVisible && $0 is NSPanel && !$0.isSheet && $0.frame.maxX > screen.maxX - 520
+            && $0.frame.minY < screen.maxY && $0.frame.minY > screen.midY
+    }
+    var top = screen.maxY - 10
+    if let lowest = shown.map(\.frame.minY).min() { top = min(top, lowest - 8) }
+    if top - size.height < screen.minY { top = screen.maxY - 10 }   // no room left: overlap rather than go off screen
+    panel.setFrameOrigin(NSPoint(x: screen.maxX - size.width - 16, y: top - size.height))
+}
+
 /// Pills that report something already done (a download saved while you were away) wait their turn,
 /// one after another, without holding up the next download.
 @MainActor
@@ -545,9 +599,7 @@ enum Notice {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let size = host.fittingSize
         panel.setContentSize(size)
-        if let screen = NSScreen.main?.visibleFrame {
-            panel.setFrameOrigin(NSPoint(x: screen.maxX - size.width - 16, y: screen.maxY - size.height - 10))
-        }
+        placeTopRight(panel, size: size)   // top-right, like a notification: out of the way of your work
         panel.orderFrontRegardless()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { panel.orderOut(nil) }
     }

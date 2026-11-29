@@ -372,16 +372,26 @@ func osascript(_ script: String) -> (ok: Bool, out: String) {
     let typed = parts[1].trimmingCharacters(in: .whitespaces)
     let shown: URL? = parts[2].isEmpty ? nil : URL(fileURLWithPath: parts[2])
 
-    // Power users can still type a path: "~/somewhere/name".
-    let expanded = (typed as NSString).expandingTildeInPath
-    let name = (expanded as NSString).lastPathComponent
-    var chosenFolder: URL? = typed.contains("/") ? URL(fileURLWithPath: (expanded as NSString).deletingLastPathComponent) : shown
+    // Power users can still type a path: "~/somewhere/name", or "~/somewhere/" to keep the suggested name.
+    // Anything else is a name: "Invoice 11/2026" becomes "Invoice 11-2026", not a folder called "Invoice 11".
+    let typedPath = typed.hasPrefix("~/") || typed.hasPrefix("/")
+    var name = typed
+    var chosenFolder: URL? = shown
+    if typedPath {
+        // Your real home, also in the App Store version (where "~" would mean the app's own hidden folder).
+        let expanded = typed.hasPrefix("~/") ? Destination.homeRoot.appending(path: String(typed.dropFirst(2))).path : typed
+        if typed.hasSuffix("/") {
+            name = suggestion; chosenFolder = URL(fileURLWithPath: expanded)
+        } else {
+            name = (expanded as NSString).lastPathComponent
+            chosenFolder = URL(fileURLWithPath: (expanded as NSString).deletingLastPathComponent)
+        }
+    }
     // Compare real paths: /tmp and /private/tmp (or a symlinked home) are the same place.
     let home = Destination.homeRoot.resolvingSymlinksInPath()
-    // A folder you picked in the folder picker is yours to choose (another drive, iCloud…). Anything else — a typed
-    // path, a suggestion — must be inside your home.
-    let picked = parts.count > 3 && parts[3] == "picked" && !typed.contains("/")
-    if !picked, let f = chosenFolder?.resolvingSymlinksInPath(), !(f.path + "/").hasPrefix(home.path + "/") { chosenFolder = nil }
+    // A typed path must be inside your home. A folder you picked in the picker, one of your rules, or a folder
+    // neatly learned from you is yours to choose (another drive, iCloud…).
+    if typedPath, let f = chosenFolder?.resolvingSymlinksInPath(), !(f.path + "/").hasPrefix(home.path + "/") { chosenFolder = nil }
     if let f = chosenFolder?.resolvingSymlinksInPath(), f == home.appending(path: "Downloads").resolvingSymlinksInPath() {
         chosenFolder = nil                                                                 // picked Downloads = stay
     }
@@ -463,10 +473,17 @@ func isScreenshot(_ name: String) -> Bool {
     var pending: [String: (size: Int, app: String?)] = [:]
     let changes = DirWatcher(dir)
     print("watching \(dir.path) for screenshots")
+    var checked = Date()
     while true {
         await changes.next(timeout: pending.isEmpty ? .seconds(3) : .milliseconds(300))   // instant on change; 0.3 s while a file settles
+        // Screenshots go somewhere else now (⌘⇧5 → Options, or System Settings): watch the new folder.
+        if Date().timeIntervalSince(checked) > 5 {
+            checked = Date()
+            if screenshotFolder().standardizedFileURL != dir.standardizedFileURL { print("screenshots now go elsewhere"); return }
+        }
         let now = listing()
-        for (name, size) in now where !seen.contains(name) {
+        pending = pending.filter { now[$0.key] != nil }   // gone before it settled: stop waiting for it (else: polling forever)
+        for (name, size) in now.sorted(by: { $0.key < $1.key }) where !seen.contains(name) {   // in the order you took them
             guard let p = pending[name], p.size == size else {
                 // First sight: the app in front is the one being captured (not the screenshot tool itself).
                 let front = ProcessInfo.processInfo.environment["NEATLY_FRONT_APP"]   // tests: don't depend on the screen
@@ -479,7 +496,8 @@ func isScreenshot(_ name: String) -> Bool {
             if paused || neatly.profile.watchScreenshots == false { continue }
             let url = dir.appending(path: name)
             await Warm.ready()
-            guard case .suggested(let s) = await neatly.suggest(for: url, app: p.app, within: .seconds(20)),
+            // explicit: a screenshot's name is never "already meaningful" ("Bildschirmfoto 2026-…" in German too).
+            guard case .suggested(let s) = await neatly.suggest(for: url, explicit: true, app: p.app, within: .seconds(20)),
                   let renamed = try? Rename.apply(url, to: s.name) else { print("\(name)  screenshot: no better name"); continue }
             seen.insert(renamed.lastPathComponent)
             print("\(name)  →  \(renamed.lastPathComponent)   [screenshot, \(s.via)]")
@@ -575,22 +593,44 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
     var seen = Set(listing().keys)
     var pending: [String: Int] = [:]
     var sizeSince: [String: Date] = [:]
+    // The files neatly already knows, by name → file number. A known file under a new name was renamed by you
+    // (in Finder, or by another app): that isn't a new download, and your name stays.
+    func fileNumber(_ name: String) -> UInt64? {
+        (try? FileManager.default.attributesOfItem(atPath: dir.appending(path: name).path)[.systemFileNumber] as? NSNumber)?.uint64Value
+    }
+    var numbers: [String: UInt64] = [:]
+    for n in seen { numbers[n] = fileNumber(n) }
     let changes = DirWatcher(dir)
     var warmed = Date.distantPast
     if neatly.useModel { Warm.start() }   // fresh install: everything set up before the first download
-    let shotDir = screenshotFolder()
-    if screenshots { Task { await watchScreenshots(shotDir) } }
+    if screenshots { Task { while true { await watchScreenshots(screenshotFolder()) } } }   // follows the folder if it changes
     print("watching \(dir.path) — download something (Ctrl-C to stop)")
     while true {
         await changes.next(timeout: pending.isEmpty ? .seconds(3) : .milliseconds(150))
         // A download in progress: load the model now, so it's ready when the file lands.
+        // (Only for a download that's moving: one abandoned days ago doesn't keep the model loaded forever.)
         if neatly.useModel, Date().timeIntervalSince(warmed) > 120,
-           ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).contains(where: {
-               skip.contains(($0 as NSString).pathExtension.lowercased()) }) {
+           ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .contains(where: { skip.contains($0.pathExtension.lowercased()) && Date().timeIntervalSince(
+                (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) < 600 }) {
             warmed = Date(); Task.detached { Neatly.prewarm() }
         }
         var now = listing()
         var ready: [String] = []
+        // Gone before it settled (a temporary file, renamed or deleted within seconds): stop waiting for it, or the
+        // watcher keeps polling every 0.15 s forever.
+        pending = pending.filter { now[$0.key] != nil }
+        sizeSince = sizeSince.filter { now[$0.key] != nil }
+        // Renamed by you: a file neatly knew, now under a new name.
+        let gone = Dictionary(numbers.filter { now[$0.key] == nil }.map { ($0.value, $0.key) }, uniquingKeysWith: { a, _ in a })
+        if !gone.isEmpty {
+            for name in now.keys where !seen.contains(name) {
+                guard let n = fileNumber(name), let was = gone[n] else { continue }
+                seen.insert(name); pending[name] = nil; sizeSince[name] = nil
+                Decision.markKeep(dir.appending(path: name))
+                print("\(name)  renamed by you (was \(was)) — left as is")
+            }
+        }
         for (name, size) in now where !seen.contains(name) {
             // Finished = same size for 0.6 s (a download that pauses briefly isn't mistaken for a finished one).
             // Browsers download under a temporary name and stamp the finished file with where it came from:
@@ -704,7 +744,11 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                     let chosen = keepsName ? original : typed   // folder only: the name stays (moving drops a stray space)
                     // Nobody looked: keep the new name, but leave it in Downloads — unless your rule says where it goes.
                     if auto && rule == nil { folder = nil }
-                    var done = (chosen == original && folder == nil) ? url : (try? Rename.apply(url, to: chosen, in: folder))
+                    // Off the main thread: a big file going to another drive takes a while, and the menu, popups and
+                    // pills must keep working meanwhile.
+                    let into = folder
+                    var done: URL? = url
+                    if !(chosen == original && folder == nil) { done = await offMain { try? Rename.apply(url, to: chosen, in: into) } }
                     // Can't put it in that folder (no permission, drive gone, full)? Keep the name, leave it in Downloads, say so.
                     if done == nil, let f = folder, FileManager.default.fileExists(atPath: url.path) {
                         done = chosen == original ? url : (try? Rename.apply(url, to: chosen))
@@ -746,8 +790,13 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                 }
             }
         }
-        seen.formIntersection(now.keys)          // forget deleted files
-        if apply { seen.formUnion(listing().keys) }
+        // Forget deleted files. A fresh look: `now` is from before the popups, so it lacks the names given meanwhile,
+        // and a renamed file would come back as a "new download" (and get swept into the next batch folder).
+        let current = listing()
+        seen.formIntersection(current.keys)
+        if apply { seen.formUnion(current.keys) }
+        numbers = numbers.filter { seen.contains($0.key) }
+        for n in seen where numbers[n] == nil { numbers[n] = fileNumber(n) }
     }
 }
 
@@ -755,6 +804,7 @@ if watch {
     // One process: the menu-bar icon, the Downloads watcher and the screenshot watcher, all on the main run loop.
     NSApplication.shared.setActivationPolicy(.accessory)
     NSApplication.shared.delegate = AppDelegate.shared   // opening the app again → show its window
+    installMainMenu(quit: #selector(MenuBar.quit), target: MenuBar.shared)   // ⌘V in name fields, ⌘W, ⌘Q (asks first)
     #if APPSTORE
     // No launchd service to write the log: send it to the app's own Logs folder.
     let logFile = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/neatly.log")
