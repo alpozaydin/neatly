@@ -135,6 +135,7 @@ final class BatchDialog: NSObject {
         finished = true
         timer?.invalidate(); timer = nil
         NotificationCenter.default.removeObserver(self)
+        if let picker = panel.attachedSheet { panel.endSheet(picker) }   // the folder picker goes with the popup
         panel.orderOut(nil)
         onFinish(line)
     }
@@ -143,21 +144,10 @@ final class BatchDialog: NSObject {
 
     func chooseFolder() {
         pause()
-        let open = NSOpenPanel()
-        open.canChooseDirectories = true
-        open.canChooseFiles = false
-        open.canCreateDirectories = true
-        open.prompt = "Put It Here"
-        open.message = "Make the folder “\(cleanFolderName(model.folderName))” in:"
-        open.directoryURL = model.location ?? Home.real
-        open.level = .modalPanel
-        NSApp.activate()
-        open.begin { [weak self] r in
-            guard r == .OK, let url = open.url else { return }
-            MainActor.assumeIsolated { self?.model.location = url; self?.model.picked = true }
+        pickFolder(on: panel, prompt: "Put It Here", message: "Make the folder “\(cleanFolderName(model.folderName))” in:",
+                   from: model.location) { [weak self] url in
+            self?.model.location = url; self?.model.picked = true
         }
-        open.orderFrontRegardless()
-        open.makeKey()
     }
 }
 

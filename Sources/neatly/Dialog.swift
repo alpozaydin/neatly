@@ -109,7 +109,8 @@ final class CountdownDialog: NSObject {
     }
 
     /// NEATLY_UI_TEST="dialog:save" | "dialog:edit:<name>" | "dialog:place:<folder>" | "dialog:keep" | "dialog:trash"
-    /// | "dialog:wait" (let the countdown run) | "dialog:snapshot=<png>" (draw it, then let the countdown run).
+    /// | "dialog:wait" (let the countdown run) | "dialog:snapshot=<png>" (draw it, then let the countdown run)
+    /// | "dialog:choose-save" (open the folder picker, then Save in the popup; shows on screen, not for headless runs).
     func uiTest() {
         guard let t = ProcessInfo.processInfo.environment["NEATLY_UI_TEST"], t.hasPrefix("dialog:") else { return }
         let step = String(t.dropFirst(7))
@@ -121,6 +122,24 @@ final class CountdownDialog: NSObject {
             if step.hasPrefix("edit:") { self.model.name = String(step.dropFirst(5)); self.pause(); self.saveNow(auto: false) }
             if step.hasPrefix("place:") { self.picked(URL(fileURLWithPath: String(step.dropFirst(6)))) }   // as if picked in the picker
             if step.hasPrefix("snapshot=") { self.snapshot(String(step.dropFirst(9))) }
+            if step == "choose-save" { self.chooseThenSave() }
+        }
+    }
+
+    /// Test: open the folder picker, then press Save in the popup. The picker must go away with the popup.
+    func chooseThenSave() {
+        chooseFolder()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            let shown = self.panel.attachedSheet != nil
+            let done = self.onFinish
+            self.onFinish = { line in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    let left = self.panel.attachedSheet != nil || NSApp.windows.contains { $0 is NSSavePanel && $0.isVisible }
+                    print("dialog: picker shown \(shown), still open after save \(left)")
+                    done(line)
+                }
+            }
+            self.saveNow(auto: false)
         }
     }
 
@@ -150,6 +169,7 @@ final class CountdownDialog: NSObject {
         finished = true
         timer?.invalidate(); timer = nil
         NotificationCenter.default.removeObserver(self)
+        if let picker = panel.attachedSheet { panel.endSheet(picker) }   // the folder picker goes with the popup
         panel.orderOut(nil)
         onFinish(line)
     }
@@ -171,22 +191,9 @@ final class CountdownDialog: NSObject {
 
     func chooseFolder() {
         pause()
-        let open = NSOpenPanel()
-        open.canChooseDirectories = true
-        open.canChooseFiles = false
-        open.canCreateDirectories = true
-        open.prompt = "Save Here"
-        open.message = "Save “\(model.name)” in:"
-        open.directoryURL = model.folder ?? Home.real
-        open.level = .modalPanel   // above the popup (which floats), never hidden behind it or another app
-        NSApp.activate()           // you clicked "Choose Folder…": now it's fine to come forward
-        // Not modal: everything else in neatly (other downloads, screenshots, the menu) keeps running meanwhile.
-        open.begin { [weak self] r in
-            guard r == .OK, let url = open.url else { return }
-            MainActor.assumeIsolated { self?.picked(url) }
+        pickFolder(on: panel, prompt: "Save Here", message: "Save “\(model.name)” in:", from: model.folder) { [weak self] url in
+            self?.picked(url)
         }
-        open.orderFrontRegardless()   // even if macOS doesn't let neatly come forward, the picker is on top
-        open.makeKey()
     }
 
     /// "Save Here" in the picker means save there now, like the button says.
@@ -194,6 +201,28 @@ final class CountdownDialog: NSObject {
         model.folder = url
         model.picked = true
         saveNow(auto: false)
+    }
+}
+
+/// The folder picker, as a sheet on the popup. Like the popup, it shows on the desktop you're looking at, even over
+/// a full-screen app; there's only ever one; and it goes away with the popup. (A separate picker window could open on
+/// another desktop, and clicking Choose Folder… again opened a second picker that stayed after the first one saved.)
+/// macOS slides the popup aside while the picker is open if it would go off screen, and puts it back after.
+@MainActor func pickFolder(on window: NSWindow, prompt: String, message: String, from start: URL?,
+                           _ done: @escaping (URL) -> Void) {
+    guard window.attachedSheet == nil else { return }
+    let open = NSOpenPanel()
+    open.canChooseDirectories = true
+    open.canChooseFiles = false
+    open.canCreateDirectories = true
+    open.prompt = prompt
+    open.message = message
+    open.directoryURL = start ?? Home.real
+    NSApp.activate()   // you clicked Choose Folder…: now it's fine to come forward, so the picker gets the keyboard
+    // Only this popup waits: everything else in neatly (other downloads, screenshots, the menu) keeps running.
+    open.beginSheetModal(for: window) { r in
+        guard r == .OK, let url = open.url else { return }
+        MainActor.assumeIsolated { done(url) }
     }
 }
 
