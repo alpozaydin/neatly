@@ -25,7 +25,8 @@ usage: neatly [options] <file or folder>...
   style        show or set the naming style: --length short|standard|detailed, --case lower|title,
                --sep dash|underscore|space, --date none|prefix|suffix, --app on|off  (--reset to delete)
   --version    print the version
-  stats        how often you saved the suggestion unchanged, and your recent edits
+  stats        how often you saved the suggestion unchanged, your recent edits, and what neatly does without asking
+  feedback     learn from files neatly named that you renamed, moved or undid since (the app does this by itself)
 """
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -36,11 +37,24 @@ var args = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn
 /// Opened with no arguments: by you (Spotlight, Launchpad, Finder) or at login. See AppDelegate.
 let openedAsApp = args.isEmpty
 if args.isEmpty { args = ["--watch", Home.real.appending(path: "Downloads").path, "--ask", "--screenshots", "--menubar"] }
+// Started by the website version's login item (left from before, it now finds this copy in Applications)? This copy
+// runs by itself ("Open at login"): a second one would mean two icons and two popups for every file. Exiting would
+// only make launchd start it again, so it stays idle.
+if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == "dev.neatly.watch" {
+    print("started by the website version's login item, not by this app: staying idle (one copy runs). To remove that "
+          + "login item: launchctl bootout gui/\(getuid())/dev.neatly.watch; rm ~/Library/LaunchAgents/dev.neatly.watch.plist")
+    while true { sleep(86_400) }
+}
 #endif
 FolderAccess.resume()   // App Store version: the folder permission you gave (every process, Tidy windows too)
 let version = "0.6.9"
 if (args.isEmpty && !AppBundle.isRunningInside) || args.contains("-h") || args.contains("--help") { print(usage); exit(0) }
 if args.first == "--version" { print("neatly \(version)"); exit(0) }
+#if !APPSTORE
+// Just updated? Count this start before anything else runs: a new version that crashes while starting up must
+// still be noticed (and replaced by the one before).
+if args.contains("--watch") { Updater.checkHealth() }
+#endif
 
 if args.first == "dialog" { runDialog(Array(args.dropFirst())) }   // the popup, started by the watcher
 if args.first == "toast" { runToast(Array(args.dropFirst())) }     // the screenshot pill
@@ -67,7 +81,11 @@ if args.first == "learn" {
         print("Run it on the folders whose style you want for downloads, e.g.: neatly learn ~/courses-fall26")
         exit(0)
     }
-    try saved.save()
+    // Only the style it learned: your other settings, rules and choices stay.
+    var p = StyleProfile.load() ?? StyleProfile()
+    p.separator = saved.separator; p.lowercase = saved.lowercase; p.suffix = saved.suffix
+    p.learnedFrom = saved.learnedFrom; p.examples = saved.examples
+    try p.save()
     print("saved to \(StyleProfile.fileURL.path.replacingOccurrences(of: home, with: "~"))")
     exit(0)
 }
@@ -142,6 +160,13 @@ func launchctl(_ a: [String]) {
 
 /// Write the login item for the app program at `exe`, link the `neatly` command to it, and (re)start it.
 /// Also used when you moved neatly.app: opening it from its new place points everything there.
+/// The program the login item starts (nil = there's no login item).
+@MainActor func serviceProgram() -> String? {
+    guard let d = try? Data(contentsOf: servicePlist),
+          let p = try? PropertyListSerialization.propertyList(from: d, format: nil) as? [String: Any] else { return nil }
+    return (p["ProgramArguments"] as? [String])?.first
+}
+
 @MainActor func pointService(to exe: URL) throws {
     let home = FileManager.default.homeDirectoryForCurrentUser
     let uid = getuid()
@@ -152,21 +177,15 @@ func launchctl(_ a: [String]) {
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: exe)
 
     let log = home.appending(path: "Library/Logs/neatly.log").path
-    let xml = """
-    <?xml version="1.0" encoding="UTF-8"?>
-    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-    <plist version="1.0"><dict>
-      <key>Label</key><string>\(serviceLabel)</string>
-      <key>ProgramArguments</key><array><string>\(exe.path)</string><string>--watch</string>
-        <string>\(home.path)/Downloads</string><string>--ask</string><string>--screenshots</string><string>--menubar</string></array>
-      <key>RunAtLoad</key><true/>
-      <key>KeepAlive</key><true/>
-      <key>StandardOutPath</key><string>\(log)</string>
-      <key>StandardErrorPath</key><string>/dev/null</string>
-    </dict></plist>
-    """
+    // A real property list, not text: a folder like "Apps & Tools" in the path would break hand-written XML.
+    let plist: [String: Any] = [
+        "Label": serviceLabel,
+        "ProgramArguments": [exe.path, "--watch", home.path + "/Downloads", "--ask", "--screenshots", "--menubar"],
+        "RunAtLoad": true, "KeepAlive": true,
+        "StandardOutPath": log, "StandardErrorPath": "/dev/null",
+    ]
     try FileManager.default.createDirectory(at: servicePlist.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try xml.write(to: servicePlist, atomically: true, encoding: .utf8)
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: servicePlist, options: .atomic)
     for oldName in ["namer", "filed"] {   // earlier names of this project: stop and remove their service and binary
         launchctl(["bootout", "gui/\(uid)/dev.\(oldName).watch"])
         try? FileManager.default.removeItem(at: servicePlist.deletingLastPathComponent().appending(path: "dev.\(oldName).watch.plist"))
@@ -218,8 +237,13 @@ if args.isEmpty && AppBundle.isRunningInside {
     // Opened from Finder with files ("Open With", or the "Rename with neatly" service)? Catch them first.
     let handed = FinderHandoff.collect()
     // Moved neatly.app (or the login item points at a copy that's gone)? Point the login item here.
-    let plistText = (try? String(contentsOf: servicePlist, encoding: .utf8)) ?? ""
-    if FileManager.default.fileExists(atPath: servicePlist.path), !plistText.contains("<string>\(selfExecutable.path)</string>") {
+    // Opened straight from the disk image: that's the installer. Keep the installed app if there is one,
+    // else install into Applications (a login item pointing into /Volumes stops working after Eject).
+    let serviceRuns = serviceProgram()
+    let fromDiskImage = AppBundle.runningBundle == nil
+    if fromDiskImage, serviceRuns == nil || !FileManager.default.isExecutableFile(atPath: serviceRuns!) {
+        try? installService()
+    } else if !fromDiskImage, FileManager.default.fileExists(atPath: servicePlist.path), serviceRuns != selfExecutable.path {
         try? pointService(to: selfExecutable)
     } else if FileManager.default.fileExists(atPath: servicePlist.path) {
         launchctl(["bootstrap", "gui/\(getuid())", servicePlist.path])          // no-op if already loaded
@@ -280,7 +304,8 @@ if args.first == "service" {
 
 // How often are the suggestions right? The honest metric: popups you saved without changing anything.
 if args.first == "stats" {
-    let all = Correction.all()
+    let log = Correction.all()
+    let all = log.filter { $0.later != true }
     let answered = all.filter { $0.auto != true }
     guard !all.isEmpty else { print("no popups answered yet"); exit(0) }
     func pct(_ a: Int, _ b: Int) -> String { b == 0 ? "-" : "\(Int((Double(a) / Double(b) * 100).rounded()))%" }
@@ -304,11 +329,40 @@ if args.first == "stats" {
         let ok = g.filter { $0.chosen == $0.suggested }.count
         print("  \(b.padding(toLength: 8, withPad: " ", startingAt: 0))  \(String(g.count).padding(toLength: 5, withPad: " ", startingAt: 0))  \(pct(ok, g.count))")
     }
+    let now = Lessons.rightFirstTime(log: log), before = Lessons.rightFirstTime(log: log, until: Date().addingTimeInterval(-30 * 86_400))
+    if now.of > 0 {
+        print("\nRIGHT FIRST TIME (last 30 days): \(pct(now.right, now.of)) of \(now.of) download names"
+              + (before.of > 0 ? "   (30 days before: \(pct(before.right, before.of)) of \(before.of))" : ""))
+    }
+    let later = log.filter { $0.later == true }
+    if !later.isEmpty {
+        print("\nLATER (renamed, moved or undone after neatly named it): \(later.count)")
+        for c in later.suffix(5) { print("  \(c.suggested)  →  \(c.chosen.isEmpty ? "undone" : c.chosen)\(c.chosenFolder.map { "  in \(Destination.short(URL(fileURLWithPath: $0)))" } ?? "")") }
+    }
+    let habits = Habits.all(log: log, askAgain: StyleProfile.load()?.askAgain ?? [:])
+    if !habits.isEmpty {
+        print("\nHABITS    yes  edited  left   next time")
+        for h in habits.prefix(12) {
+            let next = h.plan == .renameQuietly ? "rename without asking" : h.plan == .leaveQuietly ? "leave without asking" : "ask"
+            print("  \(h.situation.padding(toLength: 28, withPad: " ", startingAt: 0)) \(String(h.yes).padding(toLength: 4, withPad: " ", startingAt: 0)) \(String(h.edited).padding(toLength: 7, withPad: " ", startingAt: 0)) \(String(h.left).padding(toLength: 6, withPad: " ", startingAt: 0)) \(next)")
+        }
+    }
     let edits = saved.filter { $0.chosen != $0.suggested }.suffix(8)
     if !edits.isEmpty {
         print("\nRECENT EDITS (what to fix next)")
         for c in edits { print("  \(c.suggested)  →  \(c.chosen)   [\(bucket(c.via))]") }
     }
+    exit(0)
+}
+
+// What became of the files neatly named: renamed, moved or undone since. The menu-bar app does this every half hour.
+if args.first == "feedback" {
+    let lessons = Feedback.sweep()
+    for c in lessons {
+        let what = c.chosen.isEmpty ? "undone" : c.chosen != c.suggested ? "renamed to \(c.chosen)" : "kept the name"
+        print("\(c.suggested): \(what)\(c.chosenFolder.map { ", moved to \(Destination.short(URL(fileURLWithPath: $0)))" } ?? "")")
+    }
+    if lessons.isEmpty { print("nothing new") }
     exit(0)
 }
 
@@ -345,13 +399,29 @@ let offline = flag("--offline")
 neatly.useNetwork = !offline && neatly.profile.onlineLookups != false
 neatly.useModel = !flag("--no-model")
 var timeout = neatly.profile.countdown ?? 5   // set in the neatly window, or --timeout N
+var timeoutGiven = false
 if let i = args.firstIndex(of: "--timeout"), i + 1 < args.count, let n = Int(args[i + 1]) {
-    timeout = max(0, n); args.removeSubrange(i...(i + 1))
+    timeout = max(0, n); args.removeSubrange(i...(i + 1)); timeoutGiven = true
 }
 /// When nobody answers a download popup: keep the new name in Downloads (default), or change nothing at all
 /// (set in the neatly window, or --leave-if-away).
 let leaveFlag = flag("--leave-if-away")
 var leaveWhenAway = leaveFlag || neatly.profile.leaveIfAway == true
+
+/// When style.json was last written by this copy: a newer file was changed from outside (`neatly style` in
+/// Terminal, an import) and is read again.
+var profileStamp = StyleProfile.modified()
+
+/// Settings kept outside the profile while neatly runs, worked out again after the profile changed underneath
+/// (the App Store version bringing over the website version's settings, `neatly style` in Terminal).
+@MainActor func applyProfile() {
+    neatly.useNetwork = !offline && neatly.profile.onlineLookups != false
+    if !timeoutGiven { timeout = neatly.profile.countdown ?? 5 }
+    leaveWhenAway = leaveFlag || neatly.profile.leaveIfAway == true
+    Appearance.apply(neatly.profile.appearance)
+    if HomeWindow.shared.window != nil { HomeWindow.shared.model.reload() }
+    profileStamp = StyleProfile.modified()
+}
 
 enum Answer { case save(name: String, folder: URL?, auto: Bool), keep, trash, noAnswer }
 
@@ -539,6 +609,7 @@ func isScreenshot(_ name: String) -> Bool {
 
 /// The pill for one named screenshot: keep, change the name, ask for another one (up to 3 times), or undo.
 @MainActor func screenshotPill(name: String, url: URL, renamed: URL, _ s: Suggestion, app: String?) async {
+    working += 1; defer { working -= 1 }
     var file = renamed, shown = s.name, rejected: [String] = []
     var chosen: String? = s.name, byYou = false
     pill: while true {
@@ -572,8 +643,10 @@ func isScreenshot(_ name: String) -> Bool {
     if chosen != nil { History.add(HistoryEntry(kind: .screenshot, from: url, to: file, auto: !byYou)) }
     let ev = s.evidence
     // Your edits (and undos) teach future names; a pill that just timed out doesn't.
-    Correction(original: name, suggested: s.name, chosen: chosen ?? "", via: s.via, source: nil, title: ev.headline,
-               auto: byYou ? nil : true, context: String(gist(ev).prefix(300))).save()
+    var c = Correction(original: name, suggested: s.name, chosen: chosen ?? "", via: s.via, source: nil, title: ev.headline,
+                       auto: byYou ? nil : true, context: String(gist(ev).prefix(300)), shot: true)
+    c.stem = s.stem; c.tag = s.tag
+    c.save()
 }
 
 // Watch mode: poll once a second; a file is "done" when its size stops changing.
@@ -582,6 +655,10 @@ var noAccess = Set<String>()
 
 /// Menu bar → Pause: new files are noticed but left alone until you resume.
 var paused = false
+
+/// Files being handled right now (a download being looked at or moved, a screenshot's pill): an update waits
+/// for these before it restarts neatly.
+var working = 0
 
 /// Slow file work (reading a big PDF, comparing two large files byte by byte, scanning your folders) runs
 /// off the main thread, so the menu-bar icon, popups and pills never freeze while it happens.
@@ -680,6 +757,8 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                 ready.append(name)
             } else if pending[name] != size { pending[name] = size; sizeSince[name] = Date() }
         }
+        if !ready.isEmpty { working += 1 }
+        let handling = !ready.isEmpty
         // Several at once ("Download all", a few attachments): gather the rest of the group, then one popup for all.
         if ask, !ready.isEmpty, !paused, neatly.profile.watchDownloads != false {
             let group = await gatherGroup(ready, in: dir, seen: seen, listing: listing, downloading: {
@@ -707,11 +786,11 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                 let stamp = FileStamp(url)
                 let original = url.deletingPathExtension().lastPathComponent
                 // Every new download gets a name and a folder idea — except installers and files already handled.
-                var nameIdea = original, via = "kept", evidence: Evidence
+                var nameIdea = original, via = "kept", evidence: Evidence, canonical = "", tag: String?
                 await Warm.ready()
                 switch await neatly.suggest(for: url, explicit: force, within: .seconds(20)) {
                 case .suggested(let s):
-                    nameIdea = s.name; via = s.via; evidence = s.evidence
+                    nameIdea = s.name; via = s.via; evidence = s.evidence; canonical = s.stem; tag = s.tag
                     print("\(name)  →  \(s.name)   [\(s.via), \(Int(s.millis.rounded())) ms]")
                 case .kept(let r) where r != "name already meaningful":
                     print("\(name)  skip (\(r))"); continue
@@ -721,7 +800,7 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                     // Only rules: a model guess shouldn't replace a name a person may have chosen.
                     var rulesOnly = neatly; rulesOnly.useModel = false
                     if case .suggested(let s) = await rulesOnly.suggest(for: url, explicit: true), s.via.hasPrefix("rules") {
-                        nameIdea = s.name; via = s.via; evidence = s.evidence
+                        nameIdea = s.name; via = s.via; evidence = s.evidence; canonical = s.stem
                         print("\(name)  name ok, but rules suggest \(s.name)")
                     } else {
                         print("\(name)  name ok")
@@ -732,11 +811,14 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                     continue
                 }
                 if installers.contains(url.pathExtension.lowercased()) { continue }
+                // Folder ideas start from neatly's own name, before your style: "2026-11-30 CS331 Midterm" would hide
+                // the course code behind the date.
                 let kebab = nameIdea == original ? await offMain({ Destination.keptEvidence(url).1 })
+                    : !canonical.isEmpty ? canonical
                     : nameIdea.lowercased().split(whereSeparator: { "-_ ".contains($0) }).joined(separator: "-")
                 // "Always do this": one of your rules says where files from this site go.
                 let host = evidence.sourceHost
-                let rule = host.flatMap { neatly.profile.rules?[$0] }.map { URL(fileURLWithPath: $0) }
+                let rule = Habits.rule(for: host, in: neatly.profile.rules ?? [:]).map { URL(fileURLWithPath: $0) }
                     .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
                 let target: URL?
                 if let rule { target = rule } else {
@@ -748,7 +830,8 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                 // Match the neighbours: in a folder of "Lab Report - JKL" files, a new one is styled the same way.
                 if nameIdea != original, var local = await offMain({ Destination.style(of: target) }) {
                     local.length = neatly.profile.length; local.date = neatly.profile.date; local.appName = neatly.profile.appName
-                    let styled = local.render(kebab)
+                    let styled = local.render(kebab, date: evidence.date, casing: StyleProfile.casing(
+                        in: [evidence.metadataTitle, evidence.headline, evidence.bodySnippet].compactMap { $0 }))
                     if styled != nameIdea { print("   styled like its folder: \(styled)"); nameIdea = styled }
                 }
                 // Downloaded the same file twice? Say so in the popup (with a Move to Trash button) instead of
@@ -761,15 +844,36 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                 if keepsName { nameIdea = original }
                 if keepsName && target == nil && twin == nil { print("   nothing to suggest — left as is"); continue }
                 if keepsName { print("   popup: folder only (name kept)") }
-                let ev = evidence, suggestedName = nameIdea, how = via
-                let log = { (chosen: String, folder: URL?, auto: Bool) in
-                    Correction(original: name, suggested: suggestedName, chosen: chosen, via: how,
-                               source: ev.sourceHost, title: ev.metadataTitle ?? ev.headline,
-                               suggestedFolder: target?.path, chosenFolder: folder?.path,
-                               auto: auto ? true : nil, context: String(gist(ev).prefix(300))).save()
+                // You always answer files like this the same way (same site, same kind of file): neatly does that
+                // without a popup, with Undo, and still asks now and then. Off in the neatly window: always ask.
+                var plan = Habits.Plan.ask
+                if !keepsName, twin == nil, neatly.profile.askLess != false {
+                    let askAgain = neatly.profile.askAgain ?? [:], folderIdea = target != nil && rule == nil, file = name
+                    plan = await offMain { Habits.plan(host: host, file: file, folderIdea: folderIdea, askAgain: askAgain) }
                 }
-                let answer = await askUser(file: name, suggestion: nameIdea, folder: target, path: url, duplicate: twin,
+                let quiet = plan != .ask
+                let ev = evidence, suggestedName = nameIdea, how = via, context = String(gist(evidence).prefix(300))
+                let stem = kebab, offeredTag = tag
+                let log = { (chosen: String, folder: URL?, auto: Bool) in
+                    var c = Correction(original: name, suggested: suggestedName, chosen: chosen, via: how,
+                                       source: ev.sourceHost, title: ev.metadataTitle ?? ev.headline,
+                                       suggestedFolder: target?.path, chosenFolder: folder?.path,
+                                       auto: auto ? true : nil, context: context, quiet: quiet ? true : nil)
+                    c.stem = stem; c.tag = offeredTag
+                    c.save()
+                }
+                let answer: Answer
+                switch plan {
+                case .renameQuietly:
+                    print("   no popup: you always kept neatly's name for \(Habits.label(Habits.situation(host: host, file: name)).lowercased())")
+                    answer = .save(name: nameIdea, folder: target, auto: true)
+                case .leaveQuietly:
+                    print("   no popup: you always leave \(Habits.label(Habits.situation(host: host, file: name)).lowercased()) as they are")
+                    answer = .keep
+                case .ask:
+                    answer = await askUser(file: name, suggestion: nameIdea, folder: target, path: url, duplicate: twin,
                                            pinned: rule != nil, moveOnly: keepsName)
+                }
                 // Still the same file neatly looked at? (Not grown, not swapped for another one meanwhile.)
                 if case .noAnswer = answer {} else if let stamp, FileStamp(url) != stamp {
                     if FileStamp(url) != nil {
@@ -781,8 +885,9 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                 switch answer {
                 case .save(let typed, var folder, let auto):
                     let chosen = keepsName ? original : typed   // folder only: the name stays (moving drops a stray space)
-                    // Nobody looked: keep the new name, but leave it in Downloads — unless your rule says where it goes.
-                    if auto && rule == nil { folder = nil }
+                    // Nobody looked: keep the new name, but leave it in Downloads — unless your rule says where it goes,
+                    // or you always put files like this in the suggested folder (handled without a popup).
+                    if auto && rule == nil && !quiet { folder = nil }
                     // Off the main thread: a big file going to another drive takes a while, and the menu, popups and
                     // pills must keep working meanwhile.
                     let into = folder
@@ -800,7 +905,7 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                     log(chosen, folder, auto)                 // every answer teaches names and folders (auto ones don't)
                     if let done { Decision.markKeep(done) }   // handled: never ask again
                     guard let done else { print("   couldn't rename \(name) (locked, in use, or gone) — left as it was"); continue }
-                    print("   saved as \(Destination.short(folder))/\(done.lastPathComponent)\(auto ? " (no answer, auto-saved)" : edited ? " (your edit)" : "")")
+                    print("   saved as \(Destination.short(folder))/\(done.lastPathComponent)\(quiet ? " (without asking)" : auto ? " (no answer, auto-saved)" : edited ? " (your edit)" : "")")
                     guard done != url else { continue }
                     let entry = HistoryEntry(kind: .download, from: url, to: done, host: host, auto: auto)
                     History.add(entry)
@@ -810,11 +915,16 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                             guard FileManager.default.fileExists(atPath: done.path) else { return }
                             let reply = await InApp.pill(name: done.deletingPathExtension().lastPathComponent, file: done,
                                                          seconds: max(timeout, 4), redo: false)
-                            if reply == "undo", let back = try? History.revert(entry.id) {
+                            let id = entry.id
+                            if reply == "undo", let back = await offMain({ try? History.revert(id) }) {
                                 print("   undone: \(back.lastPathComponent)")
                             } else if reply.hasPrefix("rename\t"), let moved = try? Rename.apply(done, to: String(reply.dropFirst(7))) {
                                 Decision.markKeep(moved)
                                 History.add(HistoryEntry(kind: .download, from: done, to: moved, host: host))
+                                // A new name after the fact: an edit, like one in the popup.
+                                Correction(original: name, suggested: done.deletingPathExtension().lastPathComponent,
+                                           chosen: moved.deletingPathExtension().lastPathComponent, via: "pill", source: host,
+                                           title: ev.metadataTitle ?? ev.headline, context: context, later: true).save()
                                 print("   you named it: \(moved.lastPathComponent)")
                             }
                         }
@@ -823,12 +933,13 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                     try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
                     print("   duplicate of \(twin?.lastPathComponent ?? "a file you have") — moved to Trash")
                 case .keep:
-                    Decision.markKeep(url); log("", nil, false)
+                    Decision.markKeep(url); log("", nil, quiet)
                     print("   left as is")
                 case .noAnswer: print("   no answer, left as is")
                 }
             }
         }
+        if handling { working -= 1 }
         // Forget deleted files. A fresh look: `now` is from before the popups, so it lacks the names given meanwhile,
         // and a renamed file would come back as a "new download" (and get swept into the next batch folder).
         let current = listing()
@@ -861,6 +972,29 @@ if watch {
     Updater.start()
     #endif
     Task { await watchDownloads() }
+    // style.json changed by something else (`neatly style` in Terminal, an import): use it, don't overwrite it later.
+    Task { @MainActor in
+        while true {
+            try? await Task.sleep(for: .seconds(5))
+            let now = StyleProfile.modified()
+            guard now != profileStamp else { continue }
+            if now == nil { neatly.profile = .standard }
+            else if let p = StyleProfile.load() { neatly.profile = p }
+            else { profileStamp = now; continue }   // half-written or broken: keep what's in use
+            applyProfile()
+            print("settings changed outside neatly: reloaded")
+        }
+    }
+    // What became of files neatly named (renamed, moved or undone by you since) teaches like an edit in the popup.
+    Task.detached(priority: .utility) {
+        try? await Task.sleep(for: .seconds(30))
+        while true {
+            for c in Feedback.sweep() {
+                print("learned: \(c.suggested) → \(c.chosen.isEmpty ? "undone" : c.chosen)\(c.chosenFolder.map { " in \(Destination.short(URL(fileURLWithPath: $0)))" } ?? "")")
+            }
+            try? await Task.sleep(for: .seconds(1800))
+        }
+    }
     NSApp.run()
 }
 

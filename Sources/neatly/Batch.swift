@@ -249,10 +249,11 @@ struct BatchView: View {
 
 extension InApp {
     static func askBatch(files: [URL], source: String?, folderName: String, seconds: Int, leave: Bool = false,
-                         progress: @escaping (BatchModel) -> Void) async -> String {
+                         location: URL? = nil, progress: @escaping (BatchModel) -> Void) async -> String {
         await withCheckedContinuation { (c: CheckedContinuation<String, Never>) in
             let d = BatchDialog(files: files, source: source, folderName: folderName, seconds: seconds)
             d.model.leave = leave
+            d.model.location = location
             keep(d)
             d.onFinish = { line in release(d); c.resume(returning: line) }
             progress(d.model)
@@ -359,8 +360,16 @@ enum BatchName {
             }
         }
     }
+    // "Always do this" for the site they all came from: the new folder goes there, and if nobody answers,
+    // the renamed files go there too (as a single download from that site would).
+    let hosts = Set(files.map { Evidence.sourceHost(of: $0) ?? "" })
+    let ruleFolder = hosts.count == 1
+        ? Habits.rule(for: hosts.first!, in: neatly.profile.rules ?? [:]).map { URL(fileURLWithPath: $0) }
+            .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+        : nil
+    if let ruleFolder { print("   your rule: \(Destination.short(ruleFolder))") }
     let reply = await InApp.askBatch(files: files, source: source, folderName: BatchName.initial(files, source: source),
-                                     seconds: timeout, leave: leaveWhenAway) { state.model = $0 }
+                                     seconds: timeout, leave: leaveWhenAway, location: ruleFolder) { state.model = $0 }
     state.model = nil
     let parts = reply.components(separatedBy: "\t")
     if parts.first == "keep" {
@@ -377,6 +386,7 @@ enum BatchName {
         folder = (parts[2].isEmpty ? dir : URL(fileURLWithPath: parts[2])).appending(path: parts[1], directoryHint: .isDirectory)
     }
     let auto = parts.first == "rename" && parts.count > 1 && parts[1] == "auto"
+    if auto, let ruleFolder { folder = ruleFolder }
     let existed = folder.map { FileManager.default.fileExists(atPath: $0.path) } ?? true
     await naming.value   // the popup is gone: the last names finish in the background
 

@@ -51,21 +51,23 @@ public enum Destination {
 
         // 2. You moved this kind of file somewhere before → same place.
         //    Same first word (transcript, invoice…) from the same website, or the same first word alone.
-        let moved = history.reversed().filter { $0.chosenFolder != nil }
+        // Only where you put files: not where neatly put them while nobody looked.
+        let moved = history.reversed().filter { $0.chosenFolder != nil && $0.auto != true }
         if let c = moved.first(where: { $0.suggestedFirstWord == first && $0.source == e.sourceHost && e.sourceHost != nil })
             ?? moved.first(where: { $0.suggestedFirstWord == first }),
            let path = c.chosenFolder, FileManager.default.fileExists(atPath: path) {
             return URL(fileURLWithPath: path)
         }
 
+        // 2b. Files about the same thing went to the same folder: the most similar files you moved vote, newer ones
+        //     counting more. Needs two close matches and a clear winner.
+        if let f = likePast(e, moved: Array(moved.prefix(150))) { return f }
+
         // 3. A folder whose own name appears in the file: a "Nimbus" deck → …/Companies/Nimbus AI.
         let text = " " + Style.tokens([e.stem, e.metadataTitle, e.headline, e.bodySnippet.map { String($0.prefix(1200)) },
                                        e.sourceHost, name].compactMap { $0 }.joined(separator: " ")).joined(separator: " ") + " "
-        let generic: Set<String> = ["companies", "documents", "desktop", "notes", "files", "data", "figures", "code",
-                                    "papers", "paper", "presentation", "meetings", "misc", "other", "old", "new", "archive",
-                                    "dataroom", "data room", "downloads", "drafts", "backup", "temp", "work", "school"]
         let scored = folders.compactMap { f -> (Folder, Int)? in
-            let key = Style.tokens(f.name).filter { $0.count >= 4 && !generic.contains($0) && !Style.filler.contains($0) }
+            let key = Style.tokens(f.name).filter(distinctive)
             guard let k = key.first else { return nil }
             // Score = how often the folder's word appears in the file. A Nimbus call mentions Nimbus a lot.
             let hits = text.components(separatedBy: " " + k + " ").count - 1
@@ -76,6 +78,21 @@ public enum Destination {
             return top.0.url
         }
         return nil
+    }
+
+    static func likePast(_ e: Evidence, moved: [Correction]) -> URL? {
+        let pool = moved.filter { $0.context != nil }
+        guard pool.count >= 2, let q = Embedder.shared.vector(gist(e)) else { return nil }
+        var votes: [String: Float] = [:]
+        for (i, c) in pool.enumerated() {
+            guard let f = c.chosenFolder, let v = Embedder.shared.vector(c.context!) else { continue }
+            let s = Embedder.cosine(q, v)
+            if s >= Examples.minSimilarity { votes[f, default: 0] += s * Float(pow(0.97, Double(i))) }
+        }
+        guard let (f, top) = votes.max(by: { ($0.value, $0.key) < ($1.value, $1.key) }) else { return nil }
+        let others = votes.values.reduce(0, +) - top
+        guard top >= 1.6, top >= 2 * others, FileManager.default.fileExists(atPath: f) else { return nil }
+        return URL(fileURLWithPath: f)
     }
 
     /// For a file whose name is already good: is there a clear folder for it?
@@ -113,7 +130,7 @@ public enum Destination {
 
     /// Rules first; if they have no clear answer, the on-device model picks from your folders. nil = Downloads.
     public static func best(name: String, evidence e: Evidence, folders: [Folder], useModel: Bool = true) async -> URL? {
-        if let f = suggest(name: name, evidence: e, folders: folders) { return f }
+        if let f = suggest(name: name, evidence: e, folders: folders) { return stillThere(f) }
         guard useModel else { return nil }
         let home = homeRoot.path + "/"
         let options = shortlist(name: name, evidence: e, folders: folders)
@@ -125,9 +142,34 @@ public enum Destination {
                                       e.bodySnippet.map { String($0.prefix(800)) }].compactMap { $0 }.joined(separator: " ")))
         let list = Style.tokens(e.stem)
         for i in list.indices.dropLast() { words.insert(list[i] + list[i + 1]) }   // "data room" → "dataroom"
-        let folderWords = Style.tokens(pick).filter { $0.count >= 4 && !Style.filler.contains($0) }
+        // Words of the folder itself (and its parent), not "work", "courses" or a year: those match anything.
+        let folderWords = URL(fileURLWithPath: pick).pathComponents.suffix(2).flatMap { Style.tokens($0) }.filter(distinctive)
         guard folderWords.contains(where: { words.contains($0) }) else { return nil }
-        return URL(fileURLWithPath: home + pick)
+        return stillThere(URL(fileURLWithPath: home + pick))
+    }
+
+    /// Words in folder names that say nothing about what's inside.
+    static let generic: Set<String> = ["companies", "documents", "desktop", "notes", "files", "data", "figures", "code",
+                                       "papers", "paper", "presentation", "meetings", "misc", "other", "old", "new", "archive",
+                                       "dataroom", "data room", "downloads", "drafts", "backup", "temp", "work", "school",
+                                       "courses", "course", "classes", "projects", "project", "personal", "private", "shared",
+                                       "stuff", "things", "important", "inbox", "uploads", "attachments", "scans", "screenshots",
+                                       "photos", "images", "pictures", "videos", "music", "folder", "general", "various"]
+
+    /// A word that can tell one folder from another: real letters, at least 4 characters, not generic, and not a
+    /// year, month or term ("2026", "fall26", "nov26": every dated file has those).
+    static func distinctive(_ w: String) -> Bool {
+        w.count >= 4 && w.contains(where: \.isLetter) && !generic.contains(w) && !Style.filler.contains(w)
+            && w.wholeMatch(of: /(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|fall|spring|summer|winter|q[1-4])\d{0,4}|\d+[a-z]{0,2}|january|february|march|april|june|july|august|september|october|november|december/) == nil
+    }
+
+    /// The folder index is a few minutes old: a folder renamed or deleted since isn't suggested (moving there
+    /// would quietly make an empty new one).
+    static func stillThere(_ url: URL) -> URL? {
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue { return url }
+        forgetIndex()
+        return nil
     }
 
     /// The folders the model gets to choose from: the closest by meaning (folder path + the names of the files
@@ -164,7 +206,9 @@ public enum Destination {
         guard let folder, let items = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil,
                                                                                     options: [.skipsHiddenFiles]) else { return nil }
         let names = items.compactMap(StyleProfile.chosenName)
-        return names.count >= 3 ? StyleProfile.learn(names: names) : nil
+        // One-word names (Passport, Visa) say nothing about separators: learn only from names with several words.
+        let multi = names.filter { $0.contains(where: { "-_ ".contains($0) }) }
+        return multi.count >= 3 ? StyleProfile.learn(names: names) : nil
     }
 
     /// A file with the same bytes already in `folder`? (Downloaded twice.) Compares size first, then content.

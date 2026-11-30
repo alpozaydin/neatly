@@ -558,9 +558,11 @@ enum InApp {
 /// Top-right, just under the menu bar, like a notification, and below any neatly popup or pill already showing
 /// there: a pill must never cover a popup's header (which file it is) or another pill's Undo.
 @MainActor func placeTopRight(_ panel: NSWindow, size: NSSize) {
-    guard let screen = NSScreen.main?.visibleFrame else { return }
+    guard let main = NSScreen.main else { return }
+    let screen = main.visibleFrame
     let shown = NSApp.windows.filter {
-        $0 !== panel && $0.isVisible && $0 is NSPanel && !$0.isSheet && $0.frame.maxX > screen.maxX - 520
+        $0 !== panel && $0.isVisible && $0 is NSPanel && !$0.isSheet && $0.frame.intersects(main.frame)   // this display only
+            && $0.frame.maxX > screen.maxX - 520
             && $0.frame.minY < screen.maxY && $0.frame.minY > screen.midY
     }
     var top = screen.maxY - 10
@@ -589,8 +591,10 @@ enum Notice {
         let panel = NSPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
         let view = HStack(spacing: 8) {
             Image(systemName: icon).foregroundStyle(look.accent)
-            Text(text).font(.callout.weight(.medium))
+            Text(text).font(.callout.weight(.medium)).lineLimit(2).truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: 420, alignment: .leading)   // a 200-character file name mustn't push it off the screen
         .padding(.horizontal, 16).padding(.vertical, 11)
         .background(Capsule().fill(.regularMaterial))
         let host = NSHostingView(rootView: view)

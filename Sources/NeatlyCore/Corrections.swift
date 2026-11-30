@@ -14,13 +14,22 @@ public struct Correction: Codable, Sendable {
     public var chosenFolder: String?      // where you actually put it
     public var auto: Bool?                // saved by the countdown, not by you: not a signal of what you want
     public var context: String?           // one line on what the file was about, for finding similar files later
+    /// Told afterwards, not in a popup: you renamed or moved the file neatly named, or undid it. `suggested` is the
+    /// name the file had, `chosen` what you changed it to ("" = undone).
+    public var later: Bool?
+    public var quiet: Bool?               // handled without asking (you always said the same for files like it)
+    public var shot: Bool?                // a screenshot (the pill), not a download
+    public var stem: String?              // neatly's name before your style ("invoice-turkcell-nov26")
+    public var tag: String?               // words neatly put in front because you just kept adding them ("expo-07")
 
     public init(original: String, suggested: String, chosen: String, via: String, source: String?, title: String?,
-                suggestedFolder: String? = nil, chosenFolder: String? = nil, auto: Bool? = nil, context: String? = nil) {
+                suggestedFolder: String? = nil, chosenFolder: String? = nil, auto: Bool? = nil, context: String? = nil,
+                later: Bool? = nil, quiet: Bool? = nil, shot: Bool? = nil) {
         self.original = original; self.suggested = suggested; self.chosen = chosen
         self.via = via; self.source = source; self.title = title
         self.suggestedFolder = suggestedFolder; self.chosenFolder = chosenFolder
         self.auto = auto; self.context = context
+        self.later = later; self.quiet = quiet; self.shot = shot
     }
 
     /// What the file was about. Older entries have no context: fall back to the title and neatly's guess.
@@ -29,7 +38,12 @@ public struct Correction: Codable, Sendable {
             .compactMap { $0 }.joined(separator: ". ")
     }
 
-    var suggestedFirstWord: String { suggested.split(separator: "-").first.map(String.init) ?? suggested }
+    /// "invoice" for "Invoice Turkcell Nov 2026", "invoice_turkcell_nov26" or "2026-11-30 Invoice Turkcell": the
+    /// first word of what neatly suggested, in any style (a date in front isn't a word).
+    var suggestedFirstWord: String {
+        if let stem, let w = stem.split(separator: "-").first { return String(w) }
+        return Style.tokens(suggested).first { $0.contains(where: \.isLetter) } ?? suggested
+    }
 
     public static var fileURL: URL {
         StyleProfile.fileURL.deletingLastPathComponent().appending(path: "corrections.jsonl")
@@ -149,6 +163,7 @@ public enum History {
         catch { throw RevertError.failed }
         list[i].reverted = true
         save(list)
+        Feedback.undone(list[i])   // the name (or the folder) wasn't wanted: that teaches too
         return back
     }
 

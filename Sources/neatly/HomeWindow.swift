@@ -76,6 +76,8 @@ final class HomeWindow: NSObject, NSWindowDelegate {
                 case "away": model.leaveIfAway = kv[1] == "leave"
                 case "autoupdate": model.autoUpdate = kv[1] == "on"
                 case "online": model.online = kv[1] == "on"
+                case "askless": model.askLess = kv[1] == "on"
+                case "askagain": if let i = Int(kv[1]), model.habits.indices.contains(i) { model.askAgain(model.habits[i].situation) }
                 case "appearance": model.appearance = kv[1] == "system" ? nil : kv[1]
                 case "continue": model.welcome()
                 case "forget": model.forget(confirm: false)
@@ -135,13 +137,17 @@ final class HomeModel: ObservableObject {
     @Published var leaveIfAway = false { didSet { save() } }   // no answer: change nothing
     @Published var autoUpdate: Bool? = nil { didSet { save() } }   // nil = on (the default)
     @Published var online = true { didSet { save() } }
+    @Published var askLess = true { didSet { save() } }     // handle files you always answer the same way
+    @Published var habits: [Habits.Habit] = []              // what neatly now does without asking
     @Published var appearance: String? = nil { didSet { save(); Appearance.apply(appearance) } }   // nil = like the Mac
     @Published var welcomed = true
     @Published var named = 0
+    @Published var right: (now: (right: Int, of: Int), before: (right: Int, of: Int)) = ((0, 0), (0, 0))
     @Published var moreOpen = false      // view state lives here: SwiftUI's @State needs Xcode's macro plugin
     @Published var dropping = false
     var forPicture = false               // drawing for a test picture: the drop handler can't be drawn off screen
     private var loading = false
+    private(set) var saving = false      // writing the settings now (the menu-bar change then doesn't reload)
     // What the window showed when it opened: a setting is written only if you changed it, so settings the window
     // can't show exactly ("Date Last", dashes in Title Case) are never overwritten by an unrelated click.
     private var shownStyle = NameStyle.dashes, shownDateFirst = false
@@ -163,14 +169,19 @@ final class HomeModel: ObservableObject {
         leaveIfAway = leaveWhenAway
         autoUpdate = p.autoUpdate
         online = p.onlineLookups != false
+        askLess = p.askLess != false
+        habits = Habits.all(askAgain: p.askAgain ?? [:]).filter { $0.plan != .ask }
         appearance = p.appearance
         welcomed = Welcome.done
-        named = Correction.all().filter { !$0.chosen.isEmpty }.count
+        let log = Correction.all()
+        named = log.filter { !$0.chosen.isEmpty && $0.later != true }.count
+        right = (Lessons.rightFirstTime(log: log), Lessons.rightFirstTime(log: log, until: Date().addingTimeInterval(-30 * 86_400)))
         loading = false
     }
 
     func save() {
         guard !loading else { return }
+        saving = true; defer { saving = false }
         MenuBar.shared.change { p in
             p.watchDownloads = downloads
             p.watchScreenshots = screenshots
@@ -189,6 +200,7 @@ final class HomeModel: ObservableObject {
             p.leaveIfAway = leaveIfAway ? true : nil
             p.autoUpdate = autoUpdate
             p.onlineLookups = online ? nil : false
+            p.askLess = askLess ? nil : false
             p.appearance = appearance
         }
         shownStyle = style; shownDateFirst = dateFirst
@@ -196,6 +208,24 @@ final class HomeModel: ObservableObject {
         timeout = countdown
         leaveWhenAway = leaveIfAway
         objectWillChange.send()   // the preview name follows
+    }
+
+    /// "Ask again" for one kind of file: neatly shows the popup again, and counts only answers from now on.
+    func askAgain(_ situation: String) {
+        MenuBar.shared.change { p in
+            var m = p.askAgain ?? [:]
+            m[situation] = Date()
+            p.askAgain = m
+        }
+        habits = Habits.all(askAgain: neatly.profile.askAgain ?? [:]).filter { $0.plan != .ask }
+        print("home: ask again for \(situation)")
+    }
+
+    /// " Right the first time: 82% this month (64% before)." — only with enough answers to mean something.
+    var rightLine: String {
+        guard right.now.of >= 10 else { return "" }
+        func pct(_ r: (right: Int, of: Int)) -> Int { Int((Double(r.right) / Double(r.of) * 100).rounded()) }
+        return " Right the first time: \(pct(right.now))% this month" + (right.before.of >= 10 ? " (\(pct(right.before))% before)." : ".")
     }
 
     func welcome() {
@@ -408,6 +438,22 @@ struct HomeView: View {
                             }
                         }
                         Divider().padding(.leading, 44)
+                        SwitchRow(icon: "wand.and.stars", color: .purple, title: "Ask less as neatly learns",
+                                  subtitle: "Files you always answer the same way are handled for you, with Undo",
+                                  isOn: $model.askLess)
+                        if model.askLess {
+                            ForEach(model.habits, id: \.situation) { h in
+                                HStack(spacing: 8) {
+                                    Text("\(h.label): \(h.plan == .renameQuietly ? "renamed without asking" : "left as they are")")
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    Pill(title: "Ask Again", primary: false) { model.askAgain(h.situation) }
+                                        .accessibilityLabel("Ask again about \(h.label)")
+                                }
+                                .padding(.leading, 44)
+                            }
+                        }
+                        Divider().padding(.leading, 44)
                         SwitchRow(icon: "doc.on.clipboard", color: .teal, title: "Copy new screenshots",
                                   subtitle: "Ready to paste right away", isOn: $model.copyShots)
                         Divider().padding(.leading, 44)
@@ -470,7 +516,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("neatly").font(.system(size: 26, weight: look.titleWeight, design: look.titleFont)).kerning(-0.3)
                 Text(model.named == 0 ? "Clear file names, automatically."
-                                      : "\(model.named) files named so far.")
+                                      : "\(model.named) files named so far." + model.rightLine)
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -563,13 +609,13 @@ struct ChoiceRow<Content: View>: View {
 /// and the one it's showing is the one lit.
 struct AppearancePicker: View {
     @Binding var selection: String?
-    @Environment(\.colorScheme) var scheme
     var body: some View {
-        let shown = selection ?? (scheme == .dark ? "dark" : "light")
         HStack(spacing: 2) {
-            ForEach([("sun.max", "light", "Light"), ("moon", "dark", "Dark")], id: \.1) { item in
-                let on = shown == item.1
-                Button { selection = item.1 } label: {
+            // nil = like the Mac (light by day, dark at night with Auto): a choice of its own, so you can go back to it.
+            ForEach([("circle.lefthalf.filled", "auto", "Same as the Mac"), ("sun.max", "light", "Light"), ("moon", "dark", "Dark")],
+                    id: \.1) { item in
+                let on = (selection ?? "auto") == item.1
+                Button { selection = item.1 == "auto" ? nil : item.1 } label: {
                     Image(systemName: item.0).font(.system(size: 12, weight: on ? .semibold : .regular))
                         .frame(width: 26, height: 22)
                         .foregroundStyle(on ? AnyShapeStyle(look.onFill) : AnyShapeStyle(.secondary))

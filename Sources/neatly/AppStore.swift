@@ -184,7 +184,7 @@ enum FolderAccess {
         print("folder access: allowed")
         Destination.forgetIndex()
         importOnce()
-        HomeWindow.shared.model.objectWillChange.send()
+        applyProfile()   // imported settings (countdown, lookups, appearance) take effect now, and the window shows them
     }
 
     /// Moving from the website version: its style, rules, chosen names and History come over, once.
@@ -199,6 +199,7 @@ enum FolderAccess {
         if !got.isEmpty {
             print("imported from the website version: \(got.joined(separator: ", "))")
             neatly.profile = StyleProfile.load() ?? neatly.profile
+            applyProfile()
         }
     }
 }

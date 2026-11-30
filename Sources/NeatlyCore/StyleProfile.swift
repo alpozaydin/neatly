@@ -20,6 +20,8 @@ public struct StyleProfile: Codable, Sendable, Equatable {
     public var autoUpdate: Bool?      // nil/true = keeps itself up to date (website/Homebrew version); false = turned off
     public var onlineLookups: Bool?   // nil/true = look up paper titles on arXiv (the only lookup that leaves your Mac)
     public var rules: [String: String]? // "Always do this": downloads from this site → this folder
+    public var askLess: Bool?          // nil/true = files you always answer the same way are handled without a popup
+    public var askAgain: [String: Date]? // "Ask again" for one kind of file: answers before this date don't count
 
     public enum Length: String, Codable, Sendable, CaseIterable {
         case short, standard, detailed
@@ -69,7 +71,7 @@ public struct StyleProfile: Codable, Sendable, Equatable {
             let small: Set<String> = ["a", "an", "the", "of", "in", "on", "for", "and", "or", "to", "with", "at", "by", "from"]
             parts = parts.enumerated().map { i, w in
                 if let c = casing[w], !(i > 0 && small.contains(w)) { return c }                 // BrightPath, GPS
-                if w.wholeMatch(of: /[a-z]{2,5}\d{2,4}/) != nil { return w.uppercased() }        // course codes: CS331
+                if w.wholeMatch(of: /[a-z]{2,5}\d{3,4}/) != nil { return w.uppercased() }        // course codes: CS331 (not Nov26, iPad13)
                 if ["hw", "ai", "ml", "cv", "pdf", "ui", "ux", "api", "tv", "uk", "us", "eu", "faq", "id", "pr", "irs", "nasa", "nyc", "usa", "vat", "dmv", "gps"].contains(w) { return w.uppercased() }
                 return (i > 0 && small.contains(w)) || w.first?.isLetter != true ? w : w.prefix(1).uppercased() + w.dropFirst()
             }
@@ -120,7 +122,7 @@ public struct StyleProfile: Codable, Sendable, Equatable {
         var overall = learn(names: byFolder.values.flatMap { $0 })
         var votes: [String: Int] = [:]
         for f in folders { votes["\(f.profile.separator)|\(f.profile.lowercase)", default: 0] += 1 }
-        guard let (key, n) = votes.max(by: { $0.value < $1.value }) else { return (overall, 0, folders) }
+        guard let (key, n) = votes.max(by: { ($0.value, $0.key) < ($1.value, $1.key) }) else { return (overall, 0, folders) }
         let parts = key.split(separator: "|", omittingEmptySubsequences: false)
         overall.separator = String(parts[0]); overall.lowercase = parts[1] == "true"; overall.suffix = nil
         return (overall, Double(n) / Double(folders.count), folders)
@@ -139,7 +141,7 @@ public struct StyleProfile: Codable, Sendable, Equatable {
                           " ": n.filter { $0 == " " }.count]
             if let best = counts.max(by: { $0.value < $1.value }), best.value > 0 { votes[best.key, default: 0] += 1 }
         }
-        p.separator = votes.max(by: { $0.value < $1.value })?.key ?? "-"
+        p.separator = votes.max(by: { ($0.value, $0.key) < ($1.value, $1.key) })?.key ?? "-"   // a tie: the same answer every time
 
         // Case: Title Case only counts words like "Model"; acronyms (CS315, JKL, AI) say nothing.
         let words = names.flatMap { $0.split(whereSeparator: { "-_ ".contains($0) }) }
@@ -148,14 +150,18 @@ public struct StyleProfile: Codable, Sendable, Equatable {
         p.lowercase = words.isEmpty || Double(titled) / Double(words.count) < 0.5
 
         // Suffix: the same initials (2–4 capitals) ending at least 2 names and 40% of them. "Nimbus Model - JKL"
+        // Not a word that ends names for its own sake: "Google CV", "Calculus II", "Passport TR".
+        let notInitials: Set<String> = ["II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII", "CV", "TR", "UK", "US",
+                                        "USA", "EU", "AI", "ML", "PDF", "HW", "ID", "TV", "UI", "UX", "API", "FAQ", "PR",
+                                        "IRS", "VAT", "GPS", "NYC", "CEO", "CTO", "MBA", "PHD", "BSC", "MSC", "DOC", "FINAL"]
         var last: [String: Int] = [:]
         for n in names {
             if let t = n.split(whereSeparator: { "-_ ".contains($0) }).last, (2...4).contains(t.count),
-               t.allSatisfy({ $0.isUppercase }) {
+               t.allSatisfy({ $0.isUppercase }), !notInitials.contains(String(t)) {
                 last[String(t), default: 0] += 1
             }
         }
-        if let (t, c) = last.max(by: { $0.value < $1.value }), c >= 2, Double(c) / Double(names.count) >= 0.4 {
+        if let (t, c) = last.max(by: { ($0.value, $0.key) < ($1.value, $1.key) }), c >= 2, Double(c) / Double(names.count) >= 0.4 {
             p.suffix = t
         }
         return p
@@ -212,6 +218,11 @@ public struct StyleProfile: Codable, Sendable, Equatable {
     public func save() throws {
         try FileManager.default.createDirectory(at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try enc.encode(self).write(to: Self.fileURL)
+        try enc.encode(self).write(to: Self.fileURL, options: .atomic)   // never half a file
+    }
+
+    /// When style.json was last written (nil = there is none).
+    public static func modified() -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date
     }
 }

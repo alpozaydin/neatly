@@ -490,6 +490,121 @@ if want import-data; then setup import-data; mkdir -p "$T/old"
     check "…and nothing comes over twice" '[ "$(grep -c os-syllabus "$T/data/corrections.jsonl")" = 1 ] && grep -q "nothing to import" "$T/log2"'
 fi
 
+# ─── Learning from your answers (2026-11-30) ───
+# Five past answers for Turkcell invoices, all "yes, unchanged" (as the popup logs them).
+seed_yes() {
+    for i in 1 2 3 4 5; do
+        printf '{"date":"2026-11-0%sT10:00:00Z","original":"EAF00%s.pdf","suggested":"invoice-turkcell-%s","chosen":"invoice-turkcell-%s","via":"rules[source+page1]","source":"www.turkcell.com.tr"}\n' $i $i $i $i
+    done > "$T/data/corrections.jsonl"
+}
+if want learn-quiet; then setup learn-quiet; seed_yes; start "dialog:keep"
+    arrive "$(make turkcell-invoice)"
+    waitfor 'grep -q "saved as\|left as is" "$T/log"' 90
+    check "always said yes: renamed without a popup" 'grep -q "no popup: you always kept" "$T/log" && ls "$T"/dl/invoice-turkcell*.pdf >/dev/null 2>&1'
+    check "…logged as handled quietly (not as your answer)" '[ "$(corr quiet)" = "True" ] && [ "$(corr auto)" = "True" ]'
+    check "…in History, so it can be undone" 'grep -q "invoice-turkcell" "$T/data/history.jsonl"'
+    stop; fi
+
+if want learn-quiet-off; then setup learn-quiet-off; seed_yes
+    python3 -c "import json;p='$T/data/style.json';d=json.load(open(p));d['askLess']=False;json.dump(d,open(p,'w'))"
+    start "dialog:keep"
+    arrive "$(make turkcell-invoice)"
+    waitfor 'grep -q "saved as\|left as is" "$T/log"' 90
+    check "\"Ask less\" off: the popup is shown as always" 'grep -q "left as is" "$T/log" && ! grep -q "no popup" "$T/log"'
+    stop; fi
+
+if want learn-quiet-edit; then setup learn-quiet-edit; seed_yes
+    printf '{"date":"2026-11-06T10:00:00Z","original":"EAF006.pdf","suggested":"invoice-turkcell-6","chosen":"turkcell-bill-nov","via":"rules[source+page1]","source":"www.turkcell.com.tr"}\n' >> "$T/data/corrections.jsonl"
+    start "dialog:keep"
+    arrive "$(make turkcell-invoice)"
+    waitfor 'grep -q "saved as\|left as is" "$T/log"' 90
+    check "one recent edit: the popup comes back" 'grep -q "left as is" "$T/log" && ! grep -q "no popup" "$T/log"'
+    stop; fi
+
+if want learn-later; then setup learn-later; start "dialog:save"
+    arrive "$(make cs-syllabus)"
+    waitfor '[ -f "$T/home/courses-fall26/cs334/cs334-syllabus.pdf" ]' 90
+    stop
+    "$B" feedback > "$T/fb0" 2>&1
+    check "nothing changed since: nothing learned" 'grep -q "nothing new" "$T/fb0"'
+    mv "$T/home/courses-fall26/cs334/cs334-syllabus.pdf" "$T/home/courses-fall26/cs334/os syllabus.pdf"   # you rename it in Finder
+    "$B" feedback > "$T/fb1" 2>&1
+    check "renamed later in Finder: learned as your name" 'grep -q "renamed to os syllabus" "$T/fb1" && [ "$(corr via)" = "later" ] && [ "$(corr chosen)" = "os syllabus" ] && [ "$(corr suggested)" = "cs334-syllabus" ]'
+    check "…with what the file was about (it teaches future names)" '[ "$(corr original)" = "8812_4471.pdf" ] && [ "$(corr context)" != "None" ]'
+    "$B" feedback > "$T/fb2" 2>&1
+    check "…only once" 'grep -q "nothing new" "$T/fb2"'
+    mv "$T/home/courses-fall26/cs334/os syllabus.pdf" "$T/home/finance/"   # then you move it
+    "$B" feedback > "$T/fb3" 2>&1
+    check "moved later: learned as the folder for it" '[ "$(corr chosenFolder)" = "$T/home/finance" ] && [ "$(corr chosen)" = "os syllabus" ]'
+fi
+
+if want learn-undo; then setup learn-undo; start "dialog:save"
+    arrive "$(make cs-syllabus)"
+    waitfor '[ -f "$T/home/courses-fall26/cs334/cs334-syllabus.pdf" ]' 90
+    stop
+    NEATLY_UI_TEST="menu:History…,history:revert0" "$B" --watch "$T/dl" --menubar > "$T/log" 2>&1 & PID=$!; sleep 5; stop
+    check "Revert in History: learned as \"not this name\"" '[ -f "$T/dl/8812_4471.pdf" ] && [ "$(corr via)" = "undo" ] && [ -z "$(corr chosen)" ] && [ "$(corr suggested)" = "cs334-syllabus" ]'
+    "$B" feedback > "$T/fb" 2>&1
+    check "…and not learned twice" 'grep -q "nothing new" "$T/fb"'
+fi
+
+if want learn-ask-again; then setup learn-ask-again; seed_yes
+    "$B" stats > "$T/stats0" 2>&1
+    check "stats show what neatly does without asking" 'grep "turkcell.com.tr pdf" "$T/stats0" | grep -q "rename without asking"'
+    NEATLY_UI_TEST="home:askagain=0" "$B" --watch "$T/dl" --menubar > "$T/log" 2>&1 & PID=$!; sleep 5; stop
+    check "the neatly window lists it, and \"Ask Again\" brings the popup back" 'grep -q "ask again for turkcell.com.tr pdf" "$T/log" && grep -q "turkcell.com.tr pdf" "$T/data/style.json"'
+    "$B" stats > "$T/stats1" 2>&1
+    check "…and the old answers no longer count" '! grep "turkcell.com.tr pdf" "$T/stats1" | grep -q "without asking"'
+fi
+
+if want learn-recent-words; then setup learn-recent-words
+    # Two PDFs named in the last few minutes, both started with words you typed yourself.
+    python3 -c "
+import json,datetime
+now=datetime.datetime.now(datetime.timezone.utc)
+for i,(s,c) in enumerate([('lab-report','expo-07 lab report'),('budget-plan','expo-07 budget')]):
+    d=(now-datetime.timedelta(minutes=10-i)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    print(json.dumps({'date':d,'original':'f%d.pdf'%i,'suggested':s,'chosen':c,'via':'model'}))
+" > "$T/data/corrections.jsonl"
+    start "dialog:save"
+    arrive "$(make turkcell-invoice)"
+    waitfor 'grep -q "saved as" "$T/log"' 90
+    check "words you just kept adding start the next name too" 'ls "$T"/dl/expo-07-*.pdf "$T"/home/*/expo-07-*.pdf 2>/dev/null | grep -q expo-07'
+    check "…and the log says so" 'grep -q "your recent words" "$T/log" && [ "$(corr tag)" = "expo-07" ]'
+    stop; fi
+
+# ─── Bug hunt 2026-11-30 (rules, folders, settings, updates) ───
+if want fix-folder-memory; then KEEP_DEFAULT_STYLE=1 setup fix-folder-memory; start "dialog:place:$T/home/finance"
+    arrive "$(make turkcell-invoice)"
+    waitfor 'ls "$T"/home/finance/*.pdf >/dev/null 2>&1' 90
+    stop; start "dialog:keep"
+    arrive "$(make turkcell-invoice)"
+    waitfor 'grep -q "left as is" "$T/log"' 90
+    check "Title Case names: the next invoice is suggested where you put the last one" 'grep -q "folder: home › finance" "$T/log"'
+    stop; fi
+
+if want fix-batch-rule; then setup fix-batch-rule
+    python3 -c "import json;p='$T/data/style.json';d=json.load(open(p));d['rules']={'learn.northfield.edu':'$T/home/courses-fall26/cs334'};json.dump(d,open(p,'w'))"
+    f=$(make cs-syllabus); for n in a b c; do cp "$f" "$T/stage/week-$n.pdf"; done; rm "$f"
+    start "batch:wait" 2
+    mv "$T"/stage/week-*.pdf "$T/dl/"
+    waitfor 'grep -q "saved as" "$T/log"' 120; sleep 3
+    check "\"Download all\" from a site with a rule: no answer puts them in the rule's folder" '[ "$(ls "$T/home/courses-fall26/cs334" | wc -l | tr -d " ")" = 3 ] && grep -q "your rule" "$T/log"'
+    stop; fi
+
+if want fix-learn-keeps; then setup fix-learn-keeps
+    python3 -c "import json;p='$T/data/style.json';d=json.load(open(p));d['rules']={'x.org':'/tmp'};d['countdown']=30;json.dump(d,open(p,'w'))"
+    mkdir -p "$T/names"; for n in "Lab Report One" "Budget Plan March" "Trip Notes Rome"; do : > "$T/names/$n.pdf"; done
+    "$B" learn "$T/names" > "$T/log" 2>&1
+    check "neatly learn: your style is learned, your rules and settings stay" 'grep -q "\"x.org\"" "$T/data/style.json" && grep -q "\"countdown\" : 30" "$T/data/style.json" && grep -q "\"separator\" : \" \"" "$T/data/style.json"'
+fi
+
+if want fix-settings-outside; then setup fix-settings-outside; start "dialog:keep"
+    "$B" style --length detailed > /dev/null 2>&1
+    waitfor 'grep -q "settings changed outside neatly" "$T/log"' 20
+    check "settings changed in Terminal are picked up by the running app" 'grep -q "settings changed outside neatly" "$T/log"'
+    stop; fi
+
 # ─── How browsers really download ───
 if want dl-firefox; then setup dl-firefox; start "dialog:save"
     # Firefox: an EMPTY file with the final name + a .part it writes into, then the .part replaces the empty one.

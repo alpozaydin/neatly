@@ -13,6 +13,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate {
 
     func show() {
         model.reload()
+        model.message = ""   // last time's "Put back …" isn't news any more
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 560),
                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -30,12 +31,15 @@ final class HistoryWindow: NSObject, NSWindowDelegate {
         print("history: shown (\(model.entries.count) entries, \(model.rules.count) rules)")
         if !headless, let window {
             NSApp.setActivationPolicy(.regular)
-            window.center()
+            if !window.isVisible { window.center() }   // where you put it, if it's already open
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
         }
         uiTest()
     }
+
+    /// Back to the window: show what happened meanwhile (new downloads, an Undo from the menu).
+    func windowDidBecomeKey(_ notification: Notification) { model.reload() }
 
     func windowWillClose(_ notification: Notification) {
         if !headless, HomeWindow.shared.window?.isVisible != true, HomeWindow.shared.window?.isMiniaturized != true {
@@ -85,19 +89,27 @@ final class HistoryModel: ObservableObject {
         rules = (neatly.profile.rules ?? [:]).map { Rule(host: $0.key, folder: $0.value) }.sorted { $0.host < $1.host }
     }
 
+    enum Reverted: Sendable { case back(URL), gone, nameTaken, failed }
+
+    /// Off the main thread: putting a big file back from another drive is a copy, and the window must not freeze.
     func revert(_ e: HistoryEntry) {
-        do {
-            let back = try History.revert(e.id)
-            message = "Put back “\(back.lastPathComponent)” in \(shortFolder(back.deletingLastPathComponent()))."
-        } catch History.RevertError.gone {
-            message = "Can't find “\(URL(fileURLWithPath: e.to).lastPathComponent)” any more — it was deleted, or moved to another disk."
-        } catch History.RevertError.nameTaken {
-            message = "Couldn't put it back: a file with the old name is already there."
-        } catch {
-            message = "Couldn't put it back (no permission, or its folder or drive is gone)."
+        let id = e.id
+        Task {
+            let r: Reverted = await offMain {
+                do { return .back(try History.revert(id)) }
+                catch History.RevertError.gone { return .gone }
+                catch History.RevertError.nameTaken { return .nameTaken }
+                catch { return .failed }
+            }
+            switch r {
+            case .back(let back): message = "Put back “\(back.lastPathComponent)” in \(shortFolder(back.deletingLastPathComponent()))."
+            case .gone: message = "Can't find “\(URL(fileURLWithPath: e.to).lastPathComponent)” any more — it was deleted, or moved to another disk."
+            case .nameTaken: message = "Couldn't put it back: a file with the old name is already there."
+            case .failed: message = "Couldn't put it back (no permission, or its folder or drive is gone)."
+            }
+            print("history: \(message)")
+            reload()
         }
-        print("history: \(message)")
-        reload()
     }
 
     /// Files from this site always go to this entry's folder.
@@ -201,7 +213,8 @@ struct HistoryRow: View {
             if entry.reverted == true {
                 Text("Put back").font(.caption).foregroundStyle(.secondary)
             } else {
-                if entry.kind == .download, entry.host != nil, moved, !model.hasRule(entry) {
+                // Not for Gmail, Slack, Drive and the like: everything comes from there, not one kind of file.
+                if entry.kind == .download, entry.host != nil, !Habits.isShared(entry.host), moved, !model.hasRule(entry) {
                     Button("Always do this") { model.always(entry) }
                         .buttonStyle(.plain).font(.callout.weight(.medium)).foregroundStyle(look.link)
                         .help("Files from \(site(entry.host ?? "")) always go to \(shortFolder(to.deletingLastPathComponent()))")

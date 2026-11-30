@@ -240,6 +240,128 @@ func softTextAndCasing() {
     expect(p.render("brightpath-contact-list", casing: c) == "BrightPath Contact List")
 }
 
-for t in [softTextAndCasing, qaFixes, screenshotNaming, renameSteps, paperTopics, examples, destinations, styleLearning, period, terms, slugWords, kinds, issuer, papers, junkNames, transcriptRule] { t() }
+func learningFromAnswers() {
+    // Sites: any subdomain is the same site; country domains keep their second level.
+    expect(Habits.site("lms2026f.northfield.edu") == "northfield.edu" && Habits.site("lms.example.edu.tr") == "example.edu.tr")
+    expect(Habits.site("files.slack.com") == "slack.com" && Habits.site("www.ticaretsicil.gov.tr") == "ticaretsicil.gov.tr")
+    expect(Habits.site("x.com") == "x.com" && Habits.site(nil) == "-" && Habits.site("192.168.1.20") == "192.168.1.20")
+    expect(Habits.kind(of: "a.PDF") == "pdf" && Habits.kind(of: "b.xlsx") == "sheet" && Habits.kind(of: "c") == "other")
+
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    func c(_ i: Int, _ chosen: String?, host: String = "secure.turkcell.com.tr", file: String? = nil, auto: Bool = false,
+           quiet: Bool = false, folder: (String, String?)? = nil) -> Correction {
+        let f = file ?? "fatura\(i).pdf"
+        var x = Correction(original: f, suggested: "invoice-\(i)", chosen: chosen ?? "invoice-\(i)", via: "rules[source]",
+                           source: host, title: nil, suggestedFolder: folder?.0, chosenFolder: folder?.1,
+                           auto: auto ? true : nil, quiet: quiet ? true : nil)
+        x.date = t0.addingTimeInterval(Double(i) * 60)
+        return x
+    }
+    let yes5 = (0..<5).map { c($0, nil) }
+    // Five times yes, unchanged → no popup next time; four isn't enough.
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.pdf", folderIdea: false, log: yes5) == .renameQuietly)
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.pdf", folderIdea: false, log: Array(yes5.prefix(4))) == .ask)
+    // Another site, or another kind of file, is another question.
+    expect(Habits.plan(host: "example.com", file: "x.pdf", folderIdea: false, log: yes5) == .ask)
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.zip", folderIdea: false, log: yes5) == .ask)
+    // One recent edit brings the popup back.
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.pdf", folderIdea: false, log: yes5 + [c(9, "my-name")]) == .ask)
+    // Renamed in Finder later = an edit too.
+    let renamedLater = Correction(original: "fatura4.pdf", suggested: "invoice-4", chosen: "turkcell-nov", via: "later",
+                                  source: "secure.turkcell.com.tr", title: nil, later: true)
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.pdf", folderIdea: false, log: yes5 + [renamedLater]) == .ask)
+    // Moving it too only if you kept the suggested folder lately.
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.pdf", folderIdea: true, log: yes5) == .ask)
+    let moved = (0..<5).map { c($0, nil, folder: ("/f", "/f")) }
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.pdf", folderIdea: true, log: moved) == .renameQuietly)
+    // Always "Leave as is" → stop suggesting.
+    let left = (0..<5).map { c($0, "") }
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.pdf", folderIdea: false, log: left) == .leaveQuietly)
+    // Auto-saves (nobody looked) don't count as answers.
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.pdf", folderIdea: false,
+                       log: (0..<5).map { c($0, nil, auto: true) }) == .ask)
+    // Handled quietly 7 times in a row → ask once anyway.
+    let quiet7 = (10..<17).map { c($0, nil, auto: true, quiet: true) }
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.pdf", folderIdea: false, log: yes5 + quiet7) == .ask)
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.pdf", folderIdea: false, log: yes5 + quiet7.prefix(6)) == .renameQuietly)
+    // Undoing a quiet rename → popup again.
+    let undo = Correction(original: "fatura10.pdf", suggested: "invoice-10", chosen: "", via: "undo",
+                          source: "secure.turkcell.com.tr", title: nil, later: true)
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.pdf", folderIdea: false, log: yes5 + [quiet7[0], undo]) == .ask)
+    // "Ask again": only answers after it count.
+    let s = Habits.situation(host: "secure.turkcell.com.tr", file: "x.pdf")
+    expect(s == "turkcell.com.tr pdf")
+    expect(Habits.plan(host: "secure.turkcell.com.tr", file: "x.pdf", folderIdea: false, log: yes5,
+                       askAgain: [s: t0.addingTimeInterval(150)]) == .ask)
+    // Screenshots and the review window are other questions.
+    let shots = (0..<5).map { i -> Correction in var x = c(i, nil, host: "", file: "Screenshot \(i).png"); x.source = nil; x.shot = true; return x }
+    expect(Habits.all(log: shots).isEmpty)
+    expect(Habits.all(log: yes5).first.map { $0.yes == 5 && $0.plan == .renameQuietly && $0.label == "PDFs from turkcell.com.tr" } == true)
+}
+
+func bugHunt20261130() {
+    // Folder memory works in every style: "Turkcell Invoice Nov 2026" and "2026-11-30 Invoice" start with "invoice".
+    let tc = Correction(original: "a.pdf", suggested: "Invoice Turkcell Nov 2026", chosen: "x", via: "m", source: nil, title: nil)
+    expect(tc.suggestedFirstWord == "invoice")
+    let dated = Correction(original: "a.pdf", suggested: "2026-11-30 Invoice Turkcell", chosen: "x", via: "m", source: nil, title: nil)
+    expect(dated.suggestedFirstWord == "invoice")
+    var withStem = dated; withStem.stem = "cs331-midterm1"
+    expect(withStem.suggestedFirstWord == "cs331")
+    // Years, months, terms and generic words don't tell folders apart.
+    for w in ["2026", "fall26", "nov2026", "courses", "work", "q3", "november"] { expect(!Destination.distinctive(w)) }
+    for w in ["nimbus", "cs331", "turkcell", "taxes"] { expect(Destination.distinctive(w)) }
+    // A folder that's gone since the index was built isn't suggested.
+    expect(Destination.stillThere(URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)")) == nil)
+    expect(Destination.stillThere(URL(fileURLWithPath: NSTemporaryDirectory())) != nil)
+    // Shared sites: no rules across their subdomains, their own host as the situation.
+    expect(Habits.isShared("mail.google.com") && Habits.isShared("files.slack.com") && Habits.isShared("webmail.northfield.edu"))
+    expect(!Habits.isShared("lms2026f.northfield.edu") && !Habits.isShared("www.turkcell.com.tr"))
+    expect(Habits.situation(host: "mail.google.com", file: "a.pdf") == "mail.google.com pdf")
+    let rules = ["lms2025f.northfield.edu": "/c", "mail.google.com": "/m"]
+    expect(Habits.rule(for: "lms2026f.northfield.edu", in: rules) == "/c")
+    expect(Habits.rule(for: "mail.google.com", in: rules) == "/m" && Habits.rule(for: "drive.google.com", in: rules) == nil)
+    // Quiet moves never happen for shared sites.
+    let yes = (0..<5).map { i -> Correction in
+        var c = Correction(original: "f\(i).pdf", suggested: "n\(i)", chosen: "n\(i)", via: "m", source: "mail.google.com", title: nil,
+                           suggestedFolder: "/f", chosenFolder: "/f")
+        c.date = Date(timeIntervalSince1970: 1_800_000_000 + Double(i)); return c
+    }
+    expect(Habits.plan(host: "mail.google.com", file: "x.pdf", folderIdea: true, log: yes) == .ask)
+    expect(Habits.plan(host: "mail.google.com", file: "x.pdf", folderIdea: false, log: yes) == .renameQuietly)
+    // Title Case: course codes in capitals, but not months, terms or device names.
+    var t = StyleProfile(); t.separator = "-"; t.lowercase = false
+    expect(t.render("transcript-fall26") == "Transcript-Fall26" && t.render("cs331-notes") == "CS331-Notes")
+    expect(t.render("ipad13-receipt") == "Ipad13-Receipt")
+    // A suffix is initials, not "CV" or "II".
+    expect(StyleProfile.learn(names: ["Google CV", "Meta CV", "Apple CV"]).suffix == nil)
+    expect(StyleProfile.learn(names: ["Calculus II", "Physics II", "Chemistry II"]).suffix == nil)
+    expect(StyleProfile.learn(names: ["Nimbus Model - JKL", "Deck - JKL", "Notes"]).suffix == "JKL")
+}
+
+func recentWords() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    func c(_ min: Double, _ suggested: String, _ chosen: String, file: String = "IMG.jpg", tag: String? = nil, shot: Bool? = nil) -> Correction {
+        var x = Correction(original: file, suggested: suggested, chosen: chosen, via: "model", source: nil, title: nil, shot: shot)
+        x.date = now.addingTimeInterval(-min * 60); x.tag = tag; return x
+    }
+    // Three event photos in a row started with "expo-07".
+    let photos = [c(30, "suit-clothing", "expo-07"), c(20, "crowd-clothing-jeans", "expo-07 crowd photo"),
+                  c(10, "robot-arm", "expo-07 robot-arm")]
+    expect(Lessons.recentTag(group: "image", now: now, log: photos) == ["expo", "07"])
+    // Not for screenshots or PDFs, and not after a few hours.
+    expect(Lessons.recentTag(group: "shot", now: now, log: photos) == nil)
+    expect(Lessons.recentTag(group: "pdf", now: now, log: photos) == nil)
+    expect(Lessons.recentTag(group: "image", now: now.addingTimeInterval(4 * 3600), log: photos) == nil)
+    // One edit isn't a habit; removing the words once stops it.
+    expect(Lessons.recentTag(group: "image", now: now, log: [photos[2]]) == nil)
+    expect(Lessons.recentTag(group: "image", now: now, log: photos + [c(5, "expo-07-stage", "stage")]) == nil)
+    // Keeping the words neatly offered keeps them going.
+    expect(Lessons.recentTag(group: "image", now: now, log: photos + [c(5, "expo-07-stage", "expo-07-stage", tag: "expo-07")]) == ["expo", "07"])
+    // Right the first time: unchanged names out of all offered.
+    let yes = c(1, "a", "a", file: "x.pdf"), edit = c(1, "b", "c", file: "y.pdf")
+    expect(Lessons.rightFirstTime(log: [yes, edit], until: now) == (1, 2))
+}
+
+for t in [recentWords, bugHunt20261130, learningFromAnswers, softTextAndCasing, qaFixes, screenshotNaming, renameSteps, paperTopics, examples, destinations, styleLearning, period, terms, slugWords, kinds, issuer, papers, junkNames, transcriptRule] { t() }
 print(failures == 0 ? "all checks passed" : "\(failures) check(s) failed")
 exit(failures == 0 ? 0 : 1)

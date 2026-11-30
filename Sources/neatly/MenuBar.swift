@@ -153,7 +153,7 @@ final class MenuBar: NSObject, NSMenuDelegate, NSWindowDelegate {
 
     @objc func allowFiles() { FolderAccess.askNow() }
 
-    @objc func tidyDesktop() { tidy([screenshotFolder().path]) }
+    @objc func tidyDesktop() { tidy([Home.real.appending(path: "Desktop").path]) }   // the Desktop, wherever screenshots go
 
     private var folderPicker: NSOpenPanel?
 
@@ -195,17 +195,23 @@ final class MenuBar: NSObject, NSMenuDelegate, NSWindowDelegate {
 
     @objc func undoLastDownload() {
         guard let e = History.lastDownload() else { Notice.show("Nothing to undo.", icon: "info.circle.fill"); return }
-        if let back = try? History.revert(e.id) {
-            Notice.show("Put back “\(back.lastPathComponent)” in \(shortFolder(back.deletingLastPathComponent())).",
-                        icon: "arrow.uturn.backward.circle.fill")
-        } else {
-            Notice.show("Couldn't put it back — open History for details.", icon: "exclamationmark.circle.fill")
+        let id = e.id
+        Task {   // moving a big file back from another drive takes a while: not on the main thread
+            if let back = await offMain({ try? History.revert(id) }) {
+                Notice.show("Put back “\(back.lastPathComponent)” in \(shortFolder(back.deletingLastPathComponent())).",
+                            icon: "arrow.uturn.backward.circle.fill")
+            } else {
+                Notice.show("Couldn't put it back — open History for details.", icon: "exclamationmark.circle.fill")
+            }
         }
     }
 
     func change(_ edit: (inout StyleProfile) -> Void) {
         edit(&neatly.profile)
         try? neatly.profile.save()
+        profileStamp = StyleProfile.modified()
+        // Changed from the menu while the neatly window is open: the window shows it (and won't write back old values).
+        if HomeWindow.shared.window != nil, !HomeWindow.shared.model.saving { HomeWindow.shared.model.reload() }
     }
 
     @objc func setLength(_ sender: NSMenuItem) {

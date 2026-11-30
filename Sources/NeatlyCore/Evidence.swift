@@ -65,6 +65,11 @@ public struct Evidence: Sendable {
 
 public struct Suggestion: Sendable {
     public var name: String          // final filename stem, no extension
+    /// The same name before your style was applied ("invoice-turkcell-nov26"): what folder ideas and a folder's
+    /// own style start from (re-reading the styled name loses dates, casing and course codes).
+    public var stem: String = ""
+    /// Words put in front because you just kept adding them ("expo-07"), see `Lessons.recentTag`.
+    public var tag: String?
     public var via: String           // which stage produced it
     public var millis: Double
     public var evidence: Evidence

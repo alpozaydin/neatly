@@ -129,16 +129,22 @@ enum Updater {
     /// In the background service: check a little after start, then every 6 hours, unless it's turned off.
     /// Tests (NEATLY_HEADLESS) never ask the real GitHub or touch the real app: only a fake release they set up.
     @MainActor static func start() {
-        checkHealth()
+        // (checkHealth ran first thing at startup, in main.swift.)
         if headless && ProcessInfo.processInfo.environment["NEATLY_UPDATE_URL"] == nil { return }
+        // Only the copy inside neatly.app updates itself: `neatly --watch` run from Terminal or Homebrew's own
+        // program must not build or replace an app in Applications, or restart under you.
+        guard AppBundle.runningBundle != nil || ProcessInfo.processInfo.environment["NEATLY_UPDATE_URL"] != nil else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(ProcessInfo.processInfo.environment["NEATLY_UPDATE_SOON"] != nil ? 2 : 120))
             while true {
                 if neatly.profile.autoUpdate != false, let v = await checkOnce() {
                     print("updated to neatly \(v)")
                     try? Data(v.utf8).write(to: Correction.fileURL.deletingLastPathComponent().appending(path: ".updated"))
-                    // Restart into the new version once nothing is on screen (launchd starts it again right away).
-                    while InApp.busy { try? await Task.sleep(for: .seconds(5)) }
+                    // Restart into the new version once nothing is on screen and no file is half handled (launchd
+                    // starts it again right away). Paused: not until you resume, or it would come back unpaused.
+                    while InApp.busy || working > 0 || paused {
+                        try? await Task.sleep(for: .seconds(5))
+                    }
                     if ProcessInfo.processInfo.environment["NEATLY_APP_DIR"] == nil { exit(0) }
                 }
                 try? await Task.sleep(for: .seconds(6 * 3600))

@@ -115,7 +115,19 @@ public struct Neatly: Sendable {
             }
             let c = (clock.now - start).components
             let ms = Double(c.seconds) * 1000 + Double(c.attoseconds) / 1e15
-            return .suggested(Suggestion(name: profile.render(stem, date: e.date, app: app, casing: StyleProfile.casing(in: [e.metadataTitle, e.headline, e.bodySnippet].compactMap { $0 })), via: via, millis: ms, evidence: e))
+            // You just kept starting names with the same words ("expo-07"): this one starts with them too.
+            var name = stem, tag: String?
+            if learnFromCorrections,
+               let words = Lessons.recentTag(group: Lessons.group(screenshot: e.isScreenshot, file: url.lastPathComponent),
+                                             log: history ?? Correction.all()),
+               Array(stem.split(separator: "-").prefix(words.count).map(String.init)) != words {
+                tag = words.joined(separator: "-")
+                name = tag! + "-" + stem
+                e.steps.append("your recent words")
+            }
+            var s = Suggestion(name: profile.render(name, date: e.date, app: app, casing: StyleProfile.casing(in: [e.metadataTitle, e.headline, e.bodySnippet].compactMap { $0 })), stem: name, via: tag == nil ? via : via + "+your recent words", millis: ms, evidence: e)
+            s.tag = tag
+            return .suggested(s)
         }
         var trail: String { e.steps.joined(separator: "+") }
         let debugTimes = ProcessInfo.processInfo.environment["NEATLY_DEBUG"] != nil
