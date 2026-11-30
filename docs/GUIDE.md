@@ -15,7 +15,8 @@ everything except the last step below works without it. No Xcode needed.
 
 This installs **neatly.app** (in Applications, Spotlight and your menu bar) and starts it at login.
 neatly **keeps itself up to date**: new versions install quietly in the background whenever you're online
-(each download's SHA-256 is checked first; a mismatch changes nothing). Turn it off in **More options → Update
+(each download's SHA-256 is checked first, and its signature against neatly's own key, which never goes to GitHub;
+a mismatch changes nothing). Turn it off in **More options → Update
 neatly automatically**. If a new version keeps crashing, neatly goes back to the previous one by itself.
 The installer checks the download's SHA-256 before installing anything, and each release carries a signed record
 of how GitHub built it (`gh attestation verify neatly-macos-arm64.tar.gz -R alpozaydin/neatly`).

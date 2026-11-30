@@ -880,13 +880,27 @@ if want update; then setup update; mkdir -p "$T/apps" "$T/rel"
     tar -czf "$T/rel/neatly-macos-arm64.tar.gz" -C "$T/rel" neatly
     shasum -a 256 "$T/rel/neatly-macos-arm64.tar.gz" > "$T/rel/neatly-macos-arm64.tar.gz.sha256"
     v=$("$B" --version | awk '{print $2}')
-    feed() { printf '{"tag_name":"v%s","assets":[{"name":"neatly-macos-arm64.tar.gz","browser_download_url":"file://%s"},{"name":"neatly-macos-arm64.tar.gz.sha256","browser_download_url":"file://%s"}]}' "$v" "$T/rel/neatly-macos-arm64.tar.gz" "$1" > "$T/rel/latest.json"; }
+    # Signed with a key made for this test (the real one never leaves the maintainer's Mac); a second key plays an impostor.
+    pub=$(swift "$ROOT/scripts/sign-update.swift" new-key "$T/test.key"); swift "$ROOT/scripts/sign-update.swift" new-key "$T/other.key" >/dev/null
+    swift "$ROOT/scripts/sign-update.swift" sign "$T/test.key" "$v" "$T/rel/neatly-macos-arm64.tar.gz" > "$T/rel/good.sig"
+    swift "$ROOT/scripts/sign-update.swift" sign "$T/other.key" "$v" "$T/rel/neatly-macos-arm64.tar.gz" > "$T/rel/impostor.sig"
+    feed() {   # feed <checksum file> [signature file]: the fake "latest release"
+        python3 -c 'import json,sys
+a=[{"name":"neatly-macos-arm64.tar.gz","browser_download_url":"file://"+sys.argv[2]},{"name":"neatly-macos-arm64.tar.gz.sha256","browser_download_url":"file://"+sys.argv[3]}]
+if len(sys.argv)>4: a.append({"name":"neatly-macos-arm64.tar.gz.sig","browser_download_url":"file://"+sys.argv[4]})
+print(json.dumps({"tag_name":"v"+sys.argv[1],"assets":a}))' "$v" "$T/rel/neatly-macos-arm64.tar.gz" "$@" > "$T/rel/latest.json"; }
     NEATLY_APP_DIR=$T/apps "$B" app-bundle >/dev/null; ino=$(stat -f %i "$T/apps/neatly.app")
-    export NEATLY_APP_DIR=$T/apps NEATLY_UPDATE_URL=file://$T/rel/latest.json
-    echo "0000000000000000000000000000000000000000000000000000000000000000  x" > "$T/rel/bad.sha256"; feed "$T/rel/bad.sha256"
+    export NEATLY_APP_DIR=$T/apps NEATLY_UPDATE_URL=file://$T/rel/latest.json NEATLY_UPDATE_PUBKEY=$pub
+    echo "0000000000000000000000000000000000000000000000000000000000000000  x" > "$T/rel/bad.sha256"; feed "$T/rel/bad.sha256" "$T/rel/good.sig"
     out=$(NEATLY_VERSION_OVERRIDE=0.0.1 "$B" update 2>&1)
     check "wrong fingerprint: update refused, app untouched" 'echo "$out" | grep -q "checksum" && [ "$(stat -f %i "$T/apps/neatly.app")" = "$ino" ]'
     feed "$T/rel/neatly-macos-arm64.tar.gz.sha256"
+    out=$(NEATLY_VERSION_OVERRIDE=0.0.1 "$B" update 2>&1)
+    check "no signature: update refused, app untouched" 'echo "$out" | grep -q "signature" && [ "$(stat -f %i "$T/apps/neatly.app")" = "$ino" ]'
+    feed "$T/rel/neatly-macos-arm64.tar.gz.sha256" "$T/rel/impostor.sig"
+    out=$(NEATLY_VERSION_OVERRIDE=0.0.1 "$B" update 2>&1)
+    check "signed by someone else (whoever could publish a release): refused" 'echo "$out" | grep -q "signature" && [ "$(stat -f %i "$T/apps/neatly.app")" = "$ino" ]'
+    feed "$T/rel/neatly-macos-arm64.tar.gz.sha256" "$T/rel/good.sig"
     out=$(NEATLY_VERSION_OVERRIDE=9.9.9 "$B" update 2>&1)
     check "already newest: nothing happens" 'echo "$out" | grep -q "up to date"'
     out=$(NEATLY_UPDATE_URL=http://127.0.0.1:9/none NEATLY_VERSION_OVERRIDE=0.0.1 "$B" update 2>&1)
@@ -915,7 +929,7 @@ if want update; then setup update; mkdir -p "$T/apps" "$T/rel"
     NEATLY_VERSION_OVERRIDE=7.7.8 NEATLY_UPDATE_SOON=1 "$B" --watch "$T/dl" --menubar > "$T/log" 2>&1 & PID=$!
     waitfor 'grep -q "running fine" "$T/log"' 20; stop
     check "a version that runs fine is kept" 'grep -q "running fine" "$T/log" && [ ! -e "$T/data/update-pending.json" ]'
-    unset NEATLY_APP_DIR NEATLY_UPDATE_URL
+    unset NEATLY_APP_DIR NEATLY_UPDATE_URL NEATLY_UPDATE_PUBKEY
 fi
 
 # ─── The one-line installer (only its refusals: a real install would change your login items) ───

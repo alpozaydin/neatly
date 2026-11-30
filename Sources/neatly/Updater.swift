@@ -4,8 +4,9 @@ import NeatlyCore
 
 /// Keeps neatly up to date by itself: on from the start, can be turned off in the window (More options).
 /// Every few hours, when online: ask GitHub for the latest release; if it's newer, download it, check its SHA-256
-/// against the published one, make sure the new program actually runs, update neatly.app in place, and restart.
-/// Any failure (offline, bad download, mismatch) changes nothing; it simply tries again later.
+/// against the published one and its signature against neatly's own key, make sure the new program actually runs,
+/// update neatly.app in place, and restart. Any failure (offline, bad download, mismatch, no signature) changes
+/// nothing; it simply tries again later.
 enum Updater {
     /// NEATLY_UPDATE_URL / NEATLY_VERSION_OVERRIDE: tests point this at a local fake release.
     static var feed: URL {
@@ -14,7 +15,28 @@ enum Updater {
     }
     static var current: String { ProcessInfo.processInfo.environment["NEATLY_VERSION_OVERRIDE"] ?? version }
 
-    struct Release { let version: String; let archive: URL; let checksum: URL }
+    struct Release { let version: String; let archive: URL; let checksum: URL; let signature: URL? }
+
+    /// Who may publish an update: the public halves of neatly's update keys. The private halves stay on the
+    /// maintainer's Mac (scripts/sign-update.swift), so someone who could publish a GitHub release still can't
+    /// make one that installs. The second key is a spare, kept offline, in case the first is lost.
+    static let publishers = ["X7QDh/MyruWSPr7iFPNFrCM597w86hw3Xz7zT2sDZUU=", "ATfs69gIvO80p3h7Y7+bd9jzsSrSn1Bnl4s69s8XZTE="]
+
+    static var trusted: [Curve25519.Signing.PublicKey] {
+        var keys = publishers
+        // Tests sign their fake release with a key of their own (only together with a fake feed).
+        let env = ProcessInfo.processInfo.environment
+        if env["NEATLY_UPDATE_URL"] != nil, let k = env["NEATLY_UPDATE_PUBKEY"] { keys = [k] }
+        return keys.compactMap { Data(base64Encoded: $0).flatMap { try? Curve25519.Signing.PublicKey(rawRepresentation: $0) } }
+    }
+
+    /// What is signed: the version and the download's SHA-256 (same as scripts/sign-update.swift).
+    static func message(version: String, sha256 hex: String) -> Data { Data("neatly update \(version)\n\(hex)\n".utf8) }
+
+    static func signed(_ signature: Data, version: String, sha256 hex: String) -> Bool {
+        let m = message(version: version, sha256: hex)
+        return trusted.contains { $0.isValidSignature(signature, for: m) }
+    }
 
     /// "0.3.10" > "0.3.9"
     static func isNewer(_ a: String, than b: String) -> Bool {
@@ -37,10 +59,11 @@ enum Updater {
             assets.first { ($0["name"] as? String) == name }.flatMap { ($0["browser_download_url"] as? String).flatMap(URL.init) }
         }
         guard let archive = asset("neatly-macos-arm64.tar.gz"), let sum = asset("neatly-macos-arm64.tar.gz.sha256") else { return nil }
-        return Release(version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag, archive: archive, checksum: sum)
+        return Release(version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag, archive: archive, checksum: sum,
+                       signature: asset("neatly-macos-arm64.tar.gz.sig"))
     }
 
-    enum Failure: Error { case download, checksum, unpack, wontRun }
+    enum Failure: Error { case download, checksum, signature, unpack, wontRun }
 
     /// Download, verify and install `r` into neatly.app. Returns the path of the updated app's program.
     static func install(_ r: Release) async throws -> URL {
@@ -57,6 +80,10 @@ enum Updater {
         let expected = String(decoding: sumData, as: UTF8.self).split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
         let actual = SHA256.hash(data: try Data(contentsOf: tarball)).map { String(format: "%02x", $0) }.joined()
         guard !expected.isEmpty, expected.lowercased() == actual else { throw Failure.checksum }
+        // And signed by neatly's maintainer: no signature, or a wrong one, and nothing is touched.
+        guard let sigURL = r.signature, let (sigData, _) = try? await URLSession.shared.data(from: sigURL),
+              let sig = Data(base64Encoded: String(decoding: sigData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)),
+              signed(sig, version: r.version, sha256: actual) else { throw Failure.signature }
 
         guard AppBundle.run("/usr/bin/tar", ["-xzf", tarball.path, "-C", work.path]) == 0 else { throw Failure.unpack }
         let program = work.appending(path: "neatly")

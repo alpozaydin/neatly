@@ -47,7 +47,7 @@ if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == "dev.neatly.watch"
 }
 #endif
 FolderAccess.resume()   // App Store version: the folder permission you gave (every process, Tidy windows too)
-let version = "0.6.9"
+let version = "0.7.0"
 if (args.isEmpty && !AppBundle.isRunningInside) || args.contains("-h") || args.contains("--help") { print(usage); exit(0) }
 if args.first == "--version" { print("neatly \(version)"); exit(0) }
 #if !APPSTORE
