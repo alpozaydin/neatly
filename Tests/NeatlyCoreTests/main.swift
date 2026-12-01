@@ -369,6 +369,15 @@ func arxivPolite() {
     expect(waits[0] == 0 && abs(waits[1] - 3) < 0.001 && abs(waits[2] - 6) < 0.001)
 }
 
-for t in [arxivPolite, recentWords, bugHunt20261130, learningFromAnswers, softTextAndCasing, qaFixes, screenshotNaming, renameSteps, paperTopics, examples, destinations, styleLearning, period, terms, slugWords, kinds, issuer, papers, junkNames, transcriptRule] { t() }
+func generalNames() {
+    // A name that only says what kind of file it is gets a specific one; anything more is yours.
+    for n in ["transcript", "transcript (1)", "syllabus", "Boarding Pass", "resume", "cover letter"] { expect(Decision.generalName(n) != nil) }
+    for n in ["transcript-fall26", "Lufthansa Ticket", "hw3", "report v2", "Thesis Draft v2", "Anna CV", "budget_2027",
+              "report final", "Quarterly Report 2026", "Copy of Project Plan"] { expect(Decision.generalName(n) == nil) }
+    let u = URL(fileURLWithPath: "/nonexistent-neatly/transcript.pdf")
+    expect(Decision.make(for: u).shouldRename && !Decision.make(for: u, general: false).shouldRename)
+}
+
+for t in [generalNames, arxivPolite, recentWords, bugHunt20261130, learningFromAnswers, softTextAndCasing, qaFixes, screenshotNaming, renameSteps, paperTopics, examples, destinations, styleLearning, period, terms, slugWords, kinds, issuer, papers, junkNames, transcriptRule] { t() }
 print(failures == 0 ? "all checks passed" : "\(failures) check(s) failed")
 exit(failures == 0 ? 0 : 1)

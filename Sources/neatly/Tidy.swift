@@ -30,7 +30,7 @@ final class TidyWindow: NSObject, NSWindowDelegate {
         let files = candidates
             .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true || NSWorkspace.shared.isFilePackage(atPath: $0.path) }
             // A folder: only meaningless names (yours are left alone). Files you dropped: you asked for them.
-            .filter { Decision.make(for: $0, explicit: !oneFolder).shouldRename }
+            .filter { Decision.make(for: $0, explicit: !oneFolder, general: neatly.profile.generalNames != false).shouldRename }
         // A folder: newest first (when it arrived there), so recent files are named first. Dropped files: A to Z.
         // NEATLY_TIDY_MTIME (tests): use the date a test can set with `touch`, since "added" dates can't be faked.
         let byMtime = ProcessInfo.processInfo.environment["NEATLY_TIDY_MTIME"] != nil

@@ -605,6 +605,21 @@ if want fix-settings-outside; then setup fix-settings-outside; start "dialog:kee
     check "settings changed in Terminal are picked up by the running app" 'grep -q "settings changed outside neatly" "$T/log"'
     stop; fi
 
+if want dl-general; then setup dl-general; start "dialog:save"
+    f=$(make northfield-transcript); mv "$f" "$T/stage/transcript.pdf"   # the site calls everyone's transcript "transcript.pdf"
+    arrive "$T/stage/transcript.pdf"
+    waitfor 'grep -q "saved as\|left as is\|name ok" "$T/log"' 90
+    check "a general name (transcript.pdf) gets a specific one" 'grep -q "transcript.pdf  →  transcript-fall26" "$T/log" && ls "$T"/dl/transcript-fall26.pdf "$T"/home/*/transcript-fall26.pdf "$T"/home/*/*/transcript-fall26.pdf 2>/dev/null | grep -q fall26'
+    stop; fi
+
+if want dl-general-keep; then setup dl-general-keep; "$B" style --general keep >/dev/null
+    start "dialog:save"
+    f=$(make northfield-transcript); mv "$f" "$T/stage/transcript.pdf"
+    arrive "$T/stage/transcript.pdf"
+    waitfor 'grep -q "saved as\|left as is\|name ok\|nothing to suggest" "$T/log"' 90
+    check "…unless you chose to keep general names" '! grep -q "transcript.pdf  →" "$T/log" && [ -z "$(ls "$T"/dl/transcript-fall26.pdf 2>/dev/null)" ]'
+    stop; fi
+
 # ─── How browsers really download ───
 if want dl-firefox; then setup dl-firefox; start "dialog:save"
     # Firefox: an EMPTY file with the final name + a .part it writes into, then the .part replaces the empty one.

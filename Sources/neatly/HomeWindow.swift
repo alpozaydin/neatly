@@ -77,6 +77,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
                 case "autoupdate": model.autoUpdate = kv[1] == "on"
                 case "online": model.online = kv[1] == "on"
                 case "askless": model.askLess = kv[1] == "on"
+                case "general": model.generalNames = kv[1] != "keep"
                 case "askagain": if let i = Int(kv[1]), model.habits.indices.contains(i) { model.askAgain(model.habits[i].situation) }
                 case "appearance": model.appearance = kv[1] == "system" ? nil : kv[1]
                 case "continue": model.welcome()
@@ -138,6 +139,7 @@ final class HomeModel: ObservableObject {
     @Published var autoUpdate: Bool? = nil { didSet { save() } }   // nil = on (the default)
     @Published var online = true { didSet { save() } }
     @Published var askLess = true { didSet { save() } }     // handle files you always answer the same way
+    @Published var generalNames = true { didSet { save() } }  // "transcript.pdf" gets a specific name too
     @Published var habits: [Habits.Habit] = []              // what neatly now does without asking
     @Published var appearance: String? = nil { didSet { save(); Appearance.apply(appearance) } }   // nil = like the Mac
     @Published var welcomed = true
@@ -170,6 +172,7 @@ final class HomeModel: ObservableObject {
         autoUpdate = p.autoUpdate
         online = p.onlineLookups != false
         askLess = p.askLess != false
+        generalNames = p.generalNames != false
         habits = Habits.all(askAgain: p.askAgain ?? [:]).filter { $0.plan != .ask }
         appearance = p.appearance
         welcomed = Welcome.done
@@ -201,6 +204,7 @@ final class HomeModel: ObservableObject {
             p.autoUpdate = autoUpdate
             p.onlineLookups = online ? nil : false
             p.askLess = askLess ? nil : false
+            p.generalNames = generalNames ? nil : false
             p.appearance = appearance
         }
         shownStyle = style; shownDateFirst = dateFirst
@@ -410,6 +414,12 @@ struct HomeView: View {
                     Chip(text: "Just the name", selected: !model.appName) { model.appName = false }
                     Chip(text: "Add app name", selected: model.appName) { model.appName = true }
                 }
+                // "transcript.pdf", "syllabus.pdf": a name that only says what kind of file it is.
+                ChoiceRow(label: "General names") {
+                    Chip(text: "Make specific", selected: model.generalNames) { model.generalNames = true }
+                    Chip(text: "Keep", selected: !model.generalNames) { model.generalNames = false }
+                }
+                .help("Names like “transcript.pdf” get a specific name, like “Transcript Fall 2026”")
             }
 
             VStack(alignment: .leading, spacing: 10) {

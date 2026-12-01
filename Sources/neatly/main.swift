@@ -23,7 +23,8 @@ usage: neatly [options] <file or folder>...
   keep <file>  mark a name as yours: never suggest for it again
   learn <folder>...  learn your naming style from names you already chose (reads names only)
   style        show or set the naming style: --length short|standard|detailed, --case lower|title,
-               --sep dash|underscore|space, --date none|prefix|suffix, --app on|off  (--reset to delete)
+               --sep dash|underscore|space, --date none|prefix|suffix, --app on|off,
+               --general specific|keep  (--reset to delete)
   --version    print the version
   stats        how often you saved the suggestion unchanged, your recent edits, and what neatly does without asking
   feedback     learn from files neatly named that you renamed, moved or undid since (the app does this by itself)
@@ -124,6 +125,10 @@ if args.first == "style" {
     }
     if let v = value("--app") { p.appName = v == "on" }
     if let v = value("--copy") { p.copyScreenshots = v == "on" }
+    if let v = value("--general") {
+        guard ["specific", "keep"].contains(v) else { print("--general specific|keep"); exit(1) }
+        p.generalNames = v == "keep" ? false : nil
+    }
     if changed { try p.save() }
     let sep = ["-": "dash", "_": "underscore", " ": "space"][p.separator] ?? p.separator
     print("""
@@ -133,6 +138,7 @@ if args.first == "style" {
     date    \(p.date?.rawValue ?? "none")           (--date none|prefix|suffix)
     app     \(p.appName == true ? "on" : "off")            (--app on|off: screenshots end with the app they were taken in)
     copy    \(p.copyScreenshots == true ? "on" : "off")            (--copy on|off: new screenshots also go to the clipboard)
+    general \(p.generalNames == false ? "keep" : "specific")      (--general specific|keep: "transcript.pdf" gets a specific name, or stays)
     """ + (p.suffix.map { "\nsuffix  \($0)" } ?? ""))
     print("\nexample: \(p.render(p.len == .short ? "hot-honey-cornbread" : p.len == .standard ? "hot-honey-cornbread-recipe" : "hot-honey-cornbread-recipe-10-inch-skillet", date: Date(), app: "Safari"))")
     exit(0)
@@ -260,7 +266,7 @@ if args.isEmpty && AppBundle.isRunningInside {
 // Tests: the rename-or-keep decision for bare names (no file is read or touched).
 if args.first == "decide" {
     for n in args.dropFirst() {
-        let d = Decision.make(for: URL(fileURLWithPath: "/nonexistent-neatly/" + n))
+        let d = Decision.make(for: URL(fileURLWithPath: "/nonexistent-neatly/" + n), general: StyleProfile.load()?.generalNames != false)
         print("\(d.shouldRename ? "rename" : "keep  ")  \(n)   (\(d))")
     }
     exit(0)

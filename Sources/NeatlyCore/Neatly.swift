@@ -96,7 +96,7 @@ public struct Neatly: Sendable {
         var e = Evidence(url: url)
 
         // 0. Binary decision first. Costs ~0 ms and reads no content.
-        let decision = Decision.make(for: url, explicit: explicit)
+        let decision = Decision.make(for: url, explicit: explicit, general: profile.generalNames != false)
         guard decision.shouldRename else {
             if case .keep(let why) = decision { return .kept(why: why) }
             return .kept(why: "")

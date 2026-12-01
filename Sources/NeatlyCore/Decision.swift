@@ -24,13 +24,44 @@ public enum Decision: Sendable, Equatable {
     }
 
     /// `explicit` = the user asked for this file (hotkey / CLI --force): only their own keep mark stops us.
-    public static func make(for url: URL, explicit: Bool = false) -> Decision {
+    /// `general` = also rename names that only say what kind of file it is ("transcript.pdf"): on unless you turned
+    /// it off in the neatly window.
+    public static func make(for url: URL, explicit: Bool = false, general: Bool = true) -> Decision {
         let stem = url.deletingPathExtension().lastPathComponent
         if hasKeepMark(url) { return .keep(why: "you chose this name") }
         if Rename.originalName(url) != nil, !explicit { return .keep(why: "already renamed by neatly") }
         if explicit { return .rename(why: "requested") }
         if let junk = junkReason(stem) { return .rename(why: junk) }
+        if general, let kind = generalName(stem) { return .rename(why: "too general (\(kind))") }
         return .keep(why: "name already meaningful")
+    }
+
+    /// Words that name a kind of document and nothing else: a website hands out "transcript.pdf" to everyone.
+    static let kindWords: Set<String> = [
+        "transcript", "transcripts", "syllabus", "report", "resume", "cv", "certificate", "contract", "agreement",
+        "letter", "form", "application", "ticket", "tickets", "boarding", "pass", "itinerary", "schedule", "timetable",
+        "payslip", "bill", "statement", "policy", "quote", "quotation", "offer", "lecture", "homework", "assignment",
+        "exam", "midterm", "quiz", "solution", "solutions", "handout", "worksheet", "diploma", "booking", "confirmation",
+        "reservation", "order", "brochure", "manual", "guide", "instructions", "proposal", "thesis", "essay", "minutes",
+        "agenda", "budget", "results", "grades", "summary", "cover", "references", "reference", "approval", "consent",
+        "registration", "enrollment", "enrolment", "visa", "passport", "insurance", "warranty", "lease", "rental",
+        "estimate", "slip", "voucher", "pay", "tax", "return", "id", "card", "course", "class", "lab", "project",
+    ]
+
+    /// The kind word, if the name is only that ("transcript", "Boarding Pass", "syllabus (1)"); nil if it says more
+    /// ("transcript-fall26", "Lufthansa Ticket", "Anna's CV").
+    static func generalName(_ stem: String) -> String? {
+        let all = stem.lowercased().split { !$0.isLetter }.map(String.init)
+        // A working word says a person named it: "Thesis Draft v2", "report final".
+        let working: Set<String> = ["draft", "final", "edit", "edited", "rev", "revised", "version", "new", "old", "v"]
+        guard !all.contains(where: working.contains) else { return nil }
+        let words = all.filter { !fillerWords.contains($0) && $0.count > 1 }
+        guard (1...2).contains(words.count), words.allSatisfy({ kindWords.contains($0) }) else { return nil }
+        // Any number makes it specific ("hw3", "budget 2027", "report v2"), except the copy count a browser adds:
+        // "transcript (1)".
+        let digits = stem.replacing(try! Regex(#"\(\d+\)"#), with: "")
+        guard !digits.contains(where: \.isNumber) else { return nil }
+        return words.joined(separator: " ")
     }
 
     /// Words that say nothing about a file on their own.

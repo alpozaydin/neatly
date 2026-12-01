@@ -21,6 +21,7 @@ public struct StyleProfile: Codable, Sendable, Equatable {
     public var onlineLookups: Bool?   // nil/true = look up paper titles on arXiv (the only lookup that leaves your Mac)
     public var rules: [String: String]? // "Always do this": downloads from this site → this folder
     public var askLess: Bool?          // nil/true = files you always answer the same way are handled without a popup
+    public var generalNames: Bool?     // nil/true = "transcript.pdf" gets a specific name too; false = left as it is
     public var askAgain: [String: Date]? // "Ask again" for one kind of file: answers before this date don't count
 
     public enum Length: String, Codable, Sendable, CaseIterable {
