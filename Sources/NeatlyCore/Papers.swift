@@ -14,7 +14,32 @@ enum Papers {
         return nil
     }
 
+    /// arXiv's API terms: at most one request every three seconds, one at a time, from all of neatly together.
+    /// Each lookup takes the next free slot (a request times out after 2.5 s, before the next slot starts),
+    /// and a paper looked up once isn't asked for again.
+    static let spacing: TimeInterval = 3
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var nextSlot = Date.distantPast
+    nonisolated(unsafe) private static var known: [String: Evidence.Paper] = [:]
+
+    /// Seconds to wait before this request may start (and reserve the slot after it).
+    static func waitForSlot(now: Date = Date()) -> TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        let at = max(now, nextSlot)
+        nextSlot = at.addingTimeInterval(spacing)
+        return at.timeIntervalSince(now)
+    }
+
     static func arxiv(_ id: String) async -> Evidence.Paper? {
+        if let hit = lock.withLock({ known[id] }) { return hit }
+        let wait = waitForSlot()
+        if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        let paper = await fetchArxiv(id)
+        if let paper { lock.withLock { known[id] = paper } }
+        return paper
+    }
+
+    private static func fetchArxiv(_ id: String) async -> Evidence.Paper? {
         guard let url = URL(string: "https://export.arxiv.org/api/query?id_list=\(id)") else { return nil }
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.setValue("neatly/0.1 (open-source file renamer)", forHTTPHeaderField: "User-Agent")

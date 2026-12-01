@@ -104,6 +104,9 @@ Only three small things ever go online, never the files themselves:
 You can turn any of them off at any time: **More options → Look up paper titles and photo places online**, or the
 update switch next to it. [Privacy details](docs/GUIDE.md#privacy)
 
+Thank you to arXiv for use of its open access interoperability. This product was not reviewed or approved by, nor does
+it necessarily express or reflect the policies or opinions of, arXiv.
+
 ## More
 
 - 📖 [User guide](docs/GUIDE.md): every feature, setting and command

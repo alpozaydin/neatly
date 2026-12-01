@@ -362,6 +362,13 @@ func recentWords() {
     expect(Lessons.rightFirstTime(log: [yes, edit], until: now) == (1, 2))
 }
 
-for t in [recentWords, bugHunt20261130, learningFromAnswers, softTextAndCasing, qaFixes, screenshotNaming, renameSteps, paperTopics, examples, destinations, styleLearning, period, terms, slugWords, kinds, issuer, papers, junkNames, transcriptRule] { t() }
+func arxivPolite() {
+    // At most one arXiv request every 3 seconds, however many files ask at once.
+    let t = Date(timeIntervalSinceNow: 3600)   // a fresh moment, after any slot taken earlier
+    let waits = (0..<3).map { _ in Papers.waitForSlot(now: t) }
+    expect(waits[0] == 0 && abs(waits[1] - 3) < 0.001 && abs(waits[2] - 6) < 0.001)
+}
+
+for t in [arxivPolite, recentWords, bugHunt20261130, learningFromAnswers, softTextAndCasing, qaFixes, screenshotNaming, renameSteps, paperTopics, examples, destinations, styleLearning, period, terms, slugWords, kinds, issuer, papers, junkNames, transcriptRule] { t() }
 print(failures == 0 ? "all checks passed" : "\(failures) check(s) failed")
 exit(failures == 0 ? 0 : 1)

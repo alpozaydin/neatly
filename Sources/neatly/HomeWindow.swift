@@ -470,6 +470,12 @@ struct HomeView: View {
                         SwitchRow(icon: "globe", color: .blue, title: "Look up paper titles and photo places online",
                                   subtitle: "Sends only a research paper's ID or a photo's GPS location, never files",
                                   isOn: $model.online)
+                        // arXiv asks products that use its API to say this (info.arxiv.org/brand).
+                        Text("Paper titles come from arXiv. Thank you to arXiv for use of its open access interoperability. "
+                             + "This product was not reviewed or approved by, nor does it necessarily express or reflect the "
+                             + "policies or opinions of, arXiv.")
+                            .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 44)
                         Divider().padding(.leading, 44)
                         HStack(spacing: 12) {
                             IconBadge(icon: "trash", color: .gray)
