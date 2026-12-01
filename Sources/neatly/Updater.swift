@@ -1,3 +1,5 @@
+// The App Store version is updated by the Mac App Store only: none of this is in it.
+#if !APPSTORE
 import Foundation
 import CryptoKit
 import NeatlyCore
@@ -179,3 +181,4 @@ enum Updater {
         }
     }
 }
+#endif

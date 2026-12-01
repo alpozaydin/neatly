@@ -350,7 +350,7 @@ struct TidyView: View {
     var rows: some View {
         LazyVStack(spacing: 8) {   // lazy: a folder with thousands of files only builds the rows on screen
             if model.forPicture {   // a picture has no scrolling: the first rows, so the header stays in view
-                ForEach(Array(model.items.indices.prefix(4)), id: \.self) { i in Row(item: $model.items[i], model: model) }
+                ForEach(Array(model.items.indices.prefix(6)), id: \.self) { i in Row(item: $model.items[i], model: model) }
             } else {
                 ForEach($model.items) { $item in Row(item: $item, model: model) }
             }

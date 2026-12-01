@@ -272,10 +272,12 @@ if args.first == "warmup" {
 }
 
 // Check for an update now (also used by tests with a fake release): neatly update
+#if !APPSTORE
 if args.first == "update" {
     if let v = await Updater.checkOnce() { print("updated to neatly \(v)") } else { print("neatly \(Updater.current) is up to date") }
     exit(0)
 }
+#endif
 
 // Tests: build the app into NEATLY_APP_DIR without touching the login item.
 if args.first == "app-bundle" {

@@ -457,15 +457,15 @@ struct HomeView: View {
                         SwitchRow(icon: "doc.on.clipboard", color: .teal, title: "Copy new screenshots",
                                   subtitle: "Ready to paste right away", isOn: $model.copyShots)
                         Divider().padding(.leading, 44)
-                        if Home.sandboxed {
-                            SwitchRow(icon: "power", color: .teal, title: "Open at login",
-                                      subtitle: "So new files are always named",
-                                      isOn: Binding(get: { LoginItem.isOn }, set: { LoginItem.set($0); model.objectWillChange.send() }))
-                        } else {
-                            SwitchRow(icon: "arrow.triangle.2.circlepath", color: .teal, title: "Update neatly automatically",
-                                      subtitle: "Nothing about you or your files is sent",
-                                      isOn: Binding(get: { model.autoUpdate != false }, set: { model.autoUpdate = $0 }))
-                        }
+                        #if APPSTORE
+                        SwitchRow(icon: "power", color: .teal, title: "Open at login",
+                                  subtitle: "So new files are always named",
+                                  isOn: Binding(get: { LoginItem.isOn }, set: { LoginItem.set($0); model.objectWillChange.send() }))
+                        #else
+                        SwitchRow(icon: "arrow.triangle.2.circlepath", color: .teal, title: "Update neatly automatically",
+                                  subtitle: "Nothing about you or your files is sent",
+                                  isOn: Binding(get: { model.autoUpdate != false }, set: { model.autoUpdate = $0 }))
+                        #endif
                         Divider().padding(.leading, 44)
                         SwitchRow(icon: "globe", color: .blue, title: "Look up paper titles and photo places online",
                                   subtitle: "Sends only a research paper's ID or a photo's GPS location, never files",
@@ -500,6 +500,10 @@ struct HomeView: View {
                 Text("Files never leave your Mac. Runs from the menu bar.").font(.caption)
                 Spacer()
                 Button("History") { HistoryWindow.shared.show() }.buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(look.link)
+                Text("·").font(.caption)
+                Button("Privacy") { NSWorkspace.shared.open(URL(string: "https://alpozaydin.github.io/neatly/privacy/")!) }
+                    .buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(look.link)
+                    .help("neatly's privacy policy: it collects no data")
                 Text("·").font(.caption)
                 Button("Quit neatly") { MenuBar.shared.quit() }.buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(look.link)
             }.foregroundStyle(.secondary)
