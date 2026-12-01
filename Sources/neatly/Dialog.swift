@@ -508,10 +508,20 @@ final class Toast: NSObject, NSTextFieldDelegate {
         done(line)
     }
 
-    /// NEATLY_UI_TEST="edit:new name" | "redo" | "undo": press the buttons by code, to test the whole path.
+    /// NEATLY_UI_TEST="edit:new name" | "redo" | "undo" | "toast:snapshot=<png>": press the buttons by code, to test
+    /// the whole path (or draw the pill, for pictures of it).
     func uiTest() {
         guard let t = ProcessInfo.processInfo.environment["NEATLY_UI_TEST"] else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if t.hasPrefix("toast:snapshot="), let v = self.panel.contentView,
+               let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(v.bounds.width * 2), pixelsHigh: Int(v.bounds.height * 2),
+                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+                rep.size = v.bounds.size   // drawn at 2×, like a Retina screen
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: String(t.dropFirst(15))))
+                print("toast: snapshot")
+            }
             if t.hasPrefix("edit:") { self.field.stringValue = String(t.dropFirst(5)); self.commit() }
             if t == "redo" { self.another() }
             if t == "undo" { self.undoRename() }
