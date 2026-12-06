@@ -24,7 +24,9 @@
 
 ## Install
 
-**[⬇️ Download neatly for Mac](https://github.com/alpozaydin/neatly/releases/latest/download/neatly.dmg)**: open it, drag
+<a href="https://apps.apple.com/app/neatly-ai-file-organizer/id6835511585"><img src="docs/assets/mac-app-store-badge.svg" height="48" alt="Download on the Mac App Store"></a>
+
+Get neatly from the **[Mac App Store](https://apps.apple.com/app/neatly-ai-file-organizer/id6835511585)**, or **[⬇️ download it here](https://github.com/alpozaydin/neatly/releases/latest/download/neatly.dmg)**: open it, drag
 **neatly** to **Applications**, then open neatly from Applications. Signed and notarized by Apple.
 
 Or in Terminal:
