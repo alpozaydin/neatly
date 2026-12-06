@@ -45,7 +45,8 @@ deletes them. Activity is logged to `~/Library/Logs/neatly.log` (kept under 4 MB
 Open **neatly** from Spotlight or Applications: a window with a drop zone (drop files or folders to name them),
 one-click renaming for your Desktop, Downloads or any folder (**Rename messy files now**), and every setting. No Terminal needed.
 
-- **Downloads** get a small popup with a suggested name **and folder** (below).
+- **Downloads** get a small popup with a suggested name **and folder** (below). Downloads that arrived while
+  neatly was closed are offered when it starts again, in one popup. If you don't answer, nothing changes.
 - **Screenshots** are named the moment you take them, in place, by what's on screen: `coldplay-concert-ticket`,
   `turkish-airlines-boarding-pass`, `istanbul-weather-forecast`. A small pill under the menu bar shows the
   new name: click it to change it, **↻** for another name, **Undo** to put it back. It never takes focus.

@@ -25,6 +25,7 @@ final class BatchModel: ObservableObject {
     var edited = false                      // you typed a folder name: suggestions don't replace it any more
     var picked = false
     var forPicture = false
+    var missed = false                      // arrived while neatly was closed
     let count: Int
     let source: String?
     init(count: Int, source: String?, folderName: String, seconds: Int) {
@@ -195,7 +196,7 @@ struct BatchView: View {
                 .frame(width: 64, height: 44, alignment: .leading)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(model.count) new downloads").font(.callout.weight(.semibold))
+                    Text(title).font(.callout.weight(.semibold))
                     Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -234,6 +235,12 @@ struct BatchView: View {
         .onHover { hover($0) }
     }
 
+    var title: String {
+        guard model.missed else { return "\(model.count) new downloads" }
+        return model.count == 1 ? "1 download arrived while neatly was closed"
+                                : "\(model.count) downloads arrived while neatly was closed"
+    }
+
     var subtitle: String {
         let from = model.source.map { "from \($0) · " } ?? ""
         return from + (model.named >= model.count ? "names ready" : "naming \(model.named + 1) of \(model.count)…")
@@ -249,10 +256,11 @@ struct BatchView: View {
 
 extension InApp {
     static func askBatch(files: [URL], source: String?, folderName: String, seconds: Int, leave: Bool = false,
-                         location: URL? = nil, progress: @escaping (BatchModel) -> Void) async -> String {
+                         missed: Bool = false, location: URL? = nil, progress: @escaping (BatchModel) -> Void) async -> String {
         await withCheckedContinuation { (c: CheckedContinuation<String, Never>) in
             let d = BatchDialog(files: files, source: source, folderName: folderName, seconds: seconds)
             d.model.leave = leave
+            d.model.missed = missed
             d.model.location = location
             keep(d)
             d.onFinish = { line in release(d); c.resume(returning: line) }
@@ -339,11 +347,13 @@ enum BatchName {
 }
 
 /// One question for the whole group, the names worked out meanwhile, then everything done at once.
-@MainActor func handleBatch(_ files: [URL], downloads dir: URL) async {
+/// `missed`: they arrived while neatly was closed. Nobody answers → nothing changes (you may have used them already).
+@MainActor func handleBatch(_ files: [URL], downloads dir: URL, missed: Bool = false) async {
     let source = BatchName.source(files), kind = BatchName.kind(files)
     let stamps = files.map { FileStamp($0) }
     let state = BatchState()
-    print("\(files.count) downloads at once\(source.map { " from \($0)" } ?? ""): one popup for all")
+    print(missed ? "\(files.count) downloads arrived while neatly was closed: one popup for all"
+                 : "\(files.count) downloads at once\(source.map { " from \($0)" } ?? ""): one popup for all")
     let naming = Task { @MainActor in
         await Warm.ready()
         for u in files {
@@ -369,7 +379,8 @@ enum BatchName {
         : nil
     if let ruleFolder { print("   your rule: \(Destination.short(ruleFolder))") }
     let reply = await InApp.askBatch(files: files, source: source, folderName: BatchName.initial(files, source: source),
-                                     seconds: timeout, leave: leaveWhenAway, location: ruleFolder) { state.model = $0 }
+                                     seconds: timeout, leave: leaveWhenAway || missed, missed: missed,
+                                     location: ruleFolder) { state.model = $0 }
     state.model = nil
     let parts = reply.components(separatedBy: "\t")
     if parts.first == "keep" {

@@ -266,9 +266,10 @@ final class HomeModel: ObservableObject {
         }
         print("home: uninstall")
         if ProcessInfo.processInfo.environment["NEATLY_APP_DIR"] != nil || headless { return }   // tests: never really
+        Lifecycle.quitByUser = true
         if Home.sandboxed {
             // App Store version: stop opening at login and quit; the app itself goes to the Trash like any other.
-            LoginItem.set(false)
+            LoginItem.set(false, handOver: false)
             let a = NSAlert()
             a.messageText = "neatly has stopped"
             a.informativeText = "To finish, drag neatly from your Applications folder to the Trash."

@@ -33,6 +33,9 @@ usage: neatly [options] <file or folder>...
 setvbuf(stdout, nil, _IOLBF, 0)
 migrateFromOldName()   // write log lines immediately, even when not in a terminal
 var args = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }   // Finder's process id
+/// Started to take over from the copy that runs (turning "Open at login" off, see LoginItem). Tests use it too.
+let takeOverArg = args.contains("--take-over")
+args.removeAll { $0 == "--take-over" }
 #if APPSTORE
 // The App Store version is one app: opening it runs the menu-bar icon and both watchers (no background service).
 /// Opened with no arguments: by you (Spotlight, Launchpad, Finder) or at login. See AppDelegate.
@@ -48,7 +51,7 @@ if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == "dev.neatly.watch"
 }
 #endif
 FolderAccess.resume()   // App Store version: the folder permission you gave (every process, Tidy windows too)
-let version = "0.7.0"
+let version = "0.7.1"
 if (args.isEmpty && !AppBundle.isRunningInside) || args.contains("-h") || args.contains("--help") { print(usage); exit(0) }
 if args.first == "--version" { print("neatly \(version)"); exit(0) }
 #if !APPSTORE
@@ -447,10 +450,10 @@ func osascript(_ script: String) -> (ok: Bool, out: String) {
 /// Leave as is = no change. No answer within `timeout` seconds = Save (or nothing at all, with `leaveWhenAway`),
 /// so agents downloading files never wait on a click.
 @MainActor func askUser(file: String, suggestion: String, folder: URL?, path: URL? = nil, duplicate: URL? = nil,
-                        pinned: Bool = false, moveOnly: Bool = false) async -> Answer {
+                        pinned: Bool = false, moveOnly: Bool = false, leave: Bool = false) async -> Answer {
     // Shown inside neatly and awaited, so the menu-bar icon stays responsive while it's open.
     let reply = await InApp.ask(file: file, suggestion: suggestion, folder: folder, seconds: timeout, path: path,
-                                duplicate: duplicate, pinned: pinned, leave: leaveWhenAway, moveOnly: moveOnly)
+                                duplicate: duplicate, pinned: pinned, leave: leaveWhenAway || leave, moveOnly: moveOnly)
     let parts = reply.trimmingCharacters(in: .newlines).components(separatedBy: "\t")
     if parts.first == "keep" { return .keep }
     if parts.first == "trash" { return .trash }
@@ -674,6 +677,22 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
     await Task.detached(priority: .userInitiated) { work() }.value
 }
 
+/// Files that came into Downloads after `since` (the last heartbeat of the copy before) and before this copy
+/// started: missed while neatly was closed. At most the last 7 days and the 50 newest; not installers, not files
+/// neatly already handled or you named.
+func missedDownloads(in dir: URL, among names: Set<String>, since: Date, skipping installers: Set<String>) -> [String] {
+    let start = Date(), cutoff = max(since, start.addingTimeInterval(-7 * 86_400))
+    var found: [(String, Date)] = []
+    for name in names where !installers.contains((name as NSString).pathExtension.lowercased()) {
+        let u = dir.appending(path: name)
+        guard !Decision.hasKeepMark(u),
+              let v = try? u.resourceValues(forKeys: [.addedToDirectoryDateKey, .creationDateKey]),
+              let added = v.addedToDirectoryDate ?? v.creationDate, added > cutoff, added <= start else { continue }
+        found.append((name, added))
+    }
+    return found.sorted { $0.1 > $1.1 }.prefix(50).map(\.0).sorted()
+}
+
 @MainActor func watchDownloads() async {
     await Welcome.wait()   // first start: not before the welcome window explained the folder prompts
     let dir = URL(fileURLWithPath: ((args.first ?? "~/Downloads") as NSString).expandingTildeInPath)
@@ -719,6 +738,23 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
     }
     var numbers: [String: UInt64] = [:]
     for n in seen { numbers[n] = fileNumber(n) }
+    // Downloads that arrived while neatly was closed (after the last copy's heartbeat): one popup for them.
+    // One file gets the usual popup. Either way, no answer = nothing changes.
+    var missedOne: String?
+    if ask, !paused, neatly.profile.watchDownloads != false, let last = Lifecycle.previous?.at {
+        let missed = missedDownloads(in: dir, among: seen, since: last, skipping: installers)
+        if missed.count == 1 { missedOne = missed[0]; seen.remove(missed[0]); print("\(missed[0])  arrived while neatly was closed") }
+        if missed.count >= 2 {
+            working += 1
+            await handleBatch(missed.map { dir.appending(path: $0) }, downloads: dir, missed: true)
+            working -= 1
+            let current = listing()
+            seen.formIntersection(current.keys)
+            seen.formUnion(current.keys.filter { Decision.hasKeepMark(dir.appending(path: $0)) })
+            numbers = [:]; for n in seen { numbers[n] = fileNumber(n) }
+            Lifecycle.beat()
+        }
+    }
     let changes = DirWatcher(dir)
     var warmed = Date.distantPast
     if neatly.useModel { Warm.start() }   // fresh install: everything set up before the first download
@@ -879,8 +915,10 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                     print("   no popup: you always leave \(Habits.label(Habits.situation(host: host, file: name)).lowercased()) as they are")
                     answer = .keep
                 case .ask:
+                    let wasMissed = name == missedOne
+                    if wasMissed { missedOne = nil }
                     answer = await askUser(file: name, suggestion: nameIdea, folder: target, path: url, duplicate: twin,
-                                           pinned: rule != nil, moveOnly: keepsName)
+                                           pinned: rule != nil, moveOnly: keepsName, leave: wasMissed)
                 }
                 // Still the same file neatly looked at? (Not grown, not swapped for another one meanwhile.)
                 if case .noAnswer = answer {} else if let stamp, FileStamp(url) != stamp {
@@ -947,7 +985,7 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
                 }
             }
         }
-        if handling { working -= 1 }
+        if handling { working -= 1; Lifecycle.beat() }   // handled: not "missed" at the next start
         // Forget deleted files. A fresh look: `now` is from before the popups, so it lacks the names given meanwhile,
         // and a renamed file would come back as a "new download" (and get swept into the next batch folder).
         let current = listing()
@@ -963,6 +1001,7 @@ if watch {
     NSApplication.shared.setActivationPolicy(.accessory)
     NSApplication.shared.delegate = AppDelegate.shared   // opening the app again → show its window
     installMainMenu(quit: #selector(MenuBar.quit), target: MenuBar.shared)   // ⌘V in name fields, ⌘W, ⌘Q (asks first)
+    Lifecycle.start(takeOver: takeOverArg)   // one copy at a time; the heartbeat for downloads missed while closed
     #if APPSTORE
     // No launchd service to write the log: send it to the app's own Logs folder.
     let logFile = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/neatly.log")
@@ -973,6 +1012,7 @@ if watch {
     // The alert above explained the one permission there is: no "macOS asks next" step in the neatly window.
     Welcome.finish()
     LoginItem.offerOnce()
+    LoginItem.upgrade()
     #endif
     if menuBar { MenuBar.shared.start() }
     Log.trim()

@@ -1,6 +1,7 @@
 #!/bin/sh
-# Build the Mac App Store version of neatly: sandboxed, no self-update, no background service (it opens at login
-# through the system's Login Items instead). Runs on the maintainer's Mac (the signing keys never leave it).
+# Build the Mac App Store version of neatly: sandboxed, no self-update. "Open at login" registers the launchd agent
+# below (System Settings → Login Items lists it); launchd reopens neatly after an update or a crash, not after Quit.
+# Runs on the maintainer's Mac (the signing keys never leave it).
 #
 # Usage: scripts/make-appstore.sh <build number> [--upload]
 #   build number: must go up with every upload (1, 2, 3…); the version is the same as the GitHub release.
@@ -34,6 +35,25 @@ plist="$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "$plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms array" -c "Add :CFBundleSupportedPlatforms:0 string MacOSX" "$plist"
+
+# The agent behind "Open at login" (SMAppService.agent, only once you turn it on). It runs the app itself.
+# KeepAlive on an unsuccessful exit: the app exits with 0 when you quit it, and with 75 when stopped from outside.
+mkdir -p "$app/Contents/Library/LaunchAgents"
+agent="$app/Contents/Library/LaunchAgents/dev.neatly.app.agent.plist"
+cat > "$agent" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.neatly.app.agent</string>
+  <key>BundleProgram</key><string>Contents/MacOS/neatly</string>
+  <key>AssociatedBundleIdentifiers</key><array><string>$app_id</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict></plist>
+EOF
+plutil -lint "$agent" >/dev/null
 
 # 2. The App Store wants the icon in an asset catalog too.
 iconutil -c iconset "$app/Contents/Resources/AppIcon.icns" -o "$work/AppIcon.iconset"
