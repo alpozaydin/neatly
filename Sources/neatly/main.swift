@@ -1001,18 +1001,20 @@ if watch {
     NSApplication.shared.setActivationPolicy(.accessory)
     NSApplication.shared.delegate = AppDelegate.shared   // opening the app again → show its window
     installMainMenu(quit: #selector(MenuBar.quit), target: MenuBar.shared)   // ⌘V in name fields, ⌘W, ⌘Q (asks first)
-    Lifecycle.start(takeOver: takeOverArg)   // one copy at a time; the heartbeat for downloads missed while closed
     #if APPSTORE
-    // No launchd service to write the log: send it to the app's own Logs folder.
+    // No launchd service to write the log: send it to the app's own Logs folder (before anything prints).
     let logFile = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/neatly.log")
     try? FileManager.default.createDirectory(at: logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
     if !headless { freopen(logFile.path, "a", stdout); setvbuf(stdout, nil, _IOLBF, 0) }
+    #endif
+    Lifecycle.start(takeOver: takeOverArg)   // one copy at a time; the heartbeat for downloads missed while closed
+    #if APPSTORE
     FolderAccess.ensure()
     FolderAccess.importOnce()   // allowed in an earlier version: what the website version knew comes over now
     // The alert above explained the one permission there is: no "macOS asks next" step in the neatly window.
     Welcome.finish()
     LoginItem.offerOnce()
-    LoginItem.upgrade()
+    LoginItem.dropAgent(takingOver: takeOverArg)
     #endif
     if menuBar { MenuBar.shared.start() }
     Log.trim()

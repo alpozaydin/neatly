@@ -205,28 +205,31 @@ enum FolderAccess {
 }
 
 /// Open at login, the App Store way (System Settings → General → Login Items lists it). Only with your OK.
-/// Since 0.7.1 it is a launchd agent inside the app (Contents/Library/LaunchAgents/dev.neatly.app.agent.plist,
-/// KeepAlive when the exit isn't successful), not a plain login item: launchd also starts neatly again after an
-/// App Store or TestFlight update or a crash. Quitting from the menu is a successful exit: it stays closed.
+/// A plain login item: nothing in it needs an administrator's password (App Review, guideline 2.4.5).
 @MainActor
 enum LoginItem {
-    static let agent = SMAppService.agent(plistName: "dev.neatly.app.agent.plist")
-    static var isOn: Bool { agent.status == .enabled || SMAppService.mainApp.status == .enabled }
+    static var isOn: Bool { SMAppService.mainApp.status == .enabled }
 
-    /// `handOver`: when this copy is the one launchd runs, turning it off would stop it. So a new copy is opened
-    /// first; it takes over, then this one unregisters the agent and quits. (Uninstall quits anyway: no hand-over.)
-    static func set(_ on: Bool, handOver: Bool = true) {
-        if on {
-            do { try agent.register() } catch { print("login item: \(error.localizedDescription)") }
-            print("login item: on (\(agent.status.rawValue))")
-            // Turned off in System Settings → Login Items earlier: only you can turn it back on there. Open that page.
-            if agent.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
-            // launchd starts its own copy now (RunAtLoad): it takes over from this one (Lifecycle.start).
-            return
-        }
-        try? SMAppService.mainApp.unregister()   // from before 0.7.1
-        guard handOver, Lifecycle.underAgent else { unregisterAgent(); return }
-        Lifecycle.onLeave = { unregisterAgent() }
+    static func set(_ on: Bool) {
+        do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+        catch { print("login item: \(error.localizedDescription)") }
+        // Turned off in System Settings → Login Items earlier: only you can turn it back on there. Open that page.
+        if on, SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
+
+    /// TestFlight builds 0.7.1 (10 and 11) opened at login through a launchd agent instead, which macOS lists under
+    /// "Allow in the Background" (turning that on asks for an administrator's password). Make it a plain login item
+    /// again. If launchd runs this copy, removing the agent would stop it: a new copy is opened first, takes over
+    /// (Lifecycle.start), and this one removes the agent as it quits. The agent's plist stays in the app until
+    /// these builds are gone, because removing a registered agent needs it.
+    static let agent = SMAppService.agent(plistName: "dev.neatly.app.agent.plist")
+
+    static func dropAgent(takingOver: Bool) {
+        guard Home.sandboxed, !takingOver, agent.status == .enabled || agent.status == .requiresApproval else { return }
+        if agent.status == .enabled { try? SMAppService.mainApp.register() }
+        print("login item: back to a plain login item (\(SMAppService.mainApp.status.rawValue))")
+        guard Lifecycle.underAgent else { removeAgent(); return }
+        Lifecycle.onLeave = { removeAgent() }
         let c = NSWorkspace.OpenConfiguration()
         c.createsNewApplicationInstance = true
         c.arguments = ["--take-over"]
@@ -234,22 +237,12 @@ enum LoginItem {
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: c) { _, error in
             guard let error else { return }
             print("login item: couldn't start the copy that takes over (\(error.localizedDescription))")
-            DispatchQueue.main.async { MainActor.assumeIsolated { Lifecycle.onLeave = nil; unregisterAgent() } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { Lifecycle.onLeave = nil; removeAgent() } }
         }
     }
 
-    private static func unregisterAgent() {
-        do { try agent.unregister(); print("login item: off") } catch { print("login item: \(error.localizedDescription)") }
-    }
-
-    /// 0.7.0 and earlier used a plain login item, which nothing reopens after an update. Switch it to the agent
-    /// (same consent, same Login Items entry). Then launchd's copy takes over from this one.
-    static func upgrade() {
-        guard Home.sandboxed, SMAppService.mainApp.status == .enabled else { return }
-        do { try agent.register() } catch { print("login item upgrade: \(error.localizedDescription)"); return }
-        guard agent.status == .enabled else { print("login item upgrade: agent \(agent.status.rawValue), kept the old one"); return }
-        try? SMAppService.mainApp.unregister()
-        print("login item: now reopens after updates")
+    private static func removeAgent() {
+        do { try agent.unregister(); print("login item: agent removed") } catch { print("login item: \(error.localizedDescription)") }
     }
 
     /// Asked once, after the folder permission.

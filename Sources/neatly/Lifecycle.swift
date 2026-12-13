@@ -3,11 +3,11 @@ import NeatlyCore
 
 /// Staying on, and one copy at a time.
 ///
-/// With "Open at login" on, the App Store version runs as a launchd agent (see LoginItem). launchd starts it again
-/// when it stops without being quit: killed by an App Store or TestFlight update (macOS doesn't reopen menu-bar
-/// apps after an update) or by a crash. Quit from the menu exits normally, and launchd leaves it closed until the
-/// next login. A copy started by launchd takes over from one opened by hand, so the one that runs is the one
-/// launchd watches.
+/// TestFlight builds 0.7.1 (10 and 11) ran as a launchd agent with "Open at login" on. launchd started that copy
+/// again when it stopped without being quit (an update or a crash); Quit from the menu exits normally. App Review
+/// turned the agent down (it lands in "Allow in the Background", which asks for an administrator's password), so
+/// the App Store version is a plain login item again and LoginItem.dropAgent removes the agent. Until then, a copy
+/// started by launchd takes over from one opened by hand, and a copy opened with --take-over takes over from it.
 ///
 /// The heartbeat file says which copy runs and when it last did. At the next start, downloads that arrived after
 /// it were missed while neatly was closed: they are offered in one popup (see watchDownloads).

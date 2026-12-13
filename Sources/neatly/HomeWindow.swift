@@ -269,7 +269,7 @@ final class HomeModel: ObservableObject {
         Lifecycle.quitByUser = true
         if Home.sandboxed {
             // App Store version: stop opening at login and quit; the app itself goes to the Trash like any other.
-            LoginItem.set(false, handOver: false)
+            LoginItem.set(false)
             let a = NSAlert()
             a.messageText = "neatly has stopped"
             a.informativeText = "To finish, drag neatly from your Applications folder to the Trash."

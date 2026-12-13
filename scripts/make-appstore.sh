@@ -1,7 +1,6 @@
 #!/bin/sh
-# Build the Mac App Store version of neatly: sandboxed, no self-update. "Open at login" registers the launchd agent
-# below (System Settings → Login Items lists it); launchd reopens neatly after an update or a crash, not after Quit.
-# Runs on the maintainer's Mac (the signing keys never leave it).
+# Build the Mac App Store version of neatly: sandboxed, no self-update. "Open at login" is a plain login item
+# (SMAppService.mainApp). Runs on the maintainer's Mac (the signing keys never leave it).
 #
 # Usage: scripts/make-appstore.sh <build number> [--upload]
 #   build number: must go up with every upload (1, 2, 3…); the version is the same as the GitHub release.
@@ -36,8 +35,9 @@ plist="$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms array" -c "Add :CFBundleSupportedPlatforms:0 string MacOSX" "$plist"
 
-# The agent behind "Open at login" (SMAppService.agent, only once you turn it on). It runs the app itself.
-# KeepAlive on an unsuccessful exit: the app exits with 0 when you quit it, and with 75 when stopped from outside.
+# The launchd agent that TestFlight builds 0.7.1 (10 and 11) used for "Open at login". Nothing registers it any more;
+# it stays in the app only so LoginItem.dropAgent can remove it where those builds did (removing needs the plist).
+# Drop it once no tester runs those builds.
 mkdir -p "$app/Contents/Library/LaunchAgents"
 agent="$app/Contents/Library/LaunchAgents/dev.neatly.app.agent.plist"
 cat > "$agent" <<EOF
