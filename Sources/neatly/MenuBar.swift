@@ -255,7 +255,6 @@ final class MenuBar: NSObject, NSMenuDelegate, NSWindowDelegate {
     }
 
     func quitNow() {
-        Lifecycle.quitByUser = true   // launchd leaves it closed
         #if !APPSTORE
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
@@ -341,15 +340,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let event = NSAppleEventManager.shared().currentAppleEvent
         let atLogin = event?.eventID == AEEventID(kAEOpenApplication)
             && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
-        print("app: opened \(Lifecycle.underAgent ? "by launchd (open at login)" : atLogin ? "at login" : openedAsApp ? "by you" : "from the command line")")
-        if openedAsApp, !atLogin, !Lifecycle.underAgent, Welcome.done, !headless { HomeWindow.shared.show() }
+        print("app: opened \(atLogin ? "at login" : openedAsApp ? "by you" : "from the command line")")
+        if openedAsApp, !atLogin, Welcome.done, !headless { HomeWindow.shared.show() }
         #endif
-        Lifecycle.showWindowIfHandedOver()
-    }
-
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        Lifecycle.noteQuitEvent()
-        return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) { Lifecycle.willTerminate() }

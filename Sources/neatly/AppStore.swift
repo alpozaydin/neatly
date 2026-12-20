@@ -217,34 +217,6 @@ enum LoginItem {
         if on, SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 
-    /// TestFlight builds 0.7.1 (10 and 11) opened at login through a launchd agent instead, which macOS lists under
-    /// "Allow in the Background" (turning that on asks for an administrator's password). Make it a plain login item
-    /// again. If launchd runs this copy, removing the agent would stop it: a new copy is opened first, takes over
-    /// (Lifecycle.start), and this one removes the agent as it quits. The agent's plist stays in the app until
-    /// these builds are gone, because removing a registered agent needs it.
-    static let agent = SMAppService.agent(plistName: "dev.neatly.app.agent.plist")
-
-    static func dropAgent(takingOver: Bool) {
-        guard Home.sandboxed, !takingOver, agent.status == .enabled || agent.status == .requiresApproval else { return }
-        if agent.status == .enabled { try? SMAppService.mainApp.register() }
-        print("login item: back to a plain login item (\(SMAppService.mainApp.status.rawValue))")
-        guard Lifecycle.underAgent else { removeAgent(); return }
-        Lifecycle.onLeave = { removeAgent() }
-        let c = NSWorkspace.OpenConfiguration()
-        c.createsNewApplicationInstance = true
-        c.arguments = ["--take-over"]
-        c.activates = false
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: c) { _, error in
-            guard let error else { return }
-            print("login item: couldn't start the copy that takes over (\(error.localizedDescription))")
-            DispatchQueue.main.async { MainActor.assumeIsolated { Lifecycle.onLeave = nil; removeAgent() } }
-        }
-    }
-
-    private static func removeAgent() {
-        do { try agent.unregister(); print("login item: agent removed") } catch { print("login item: \(error.localizedDescription)") }
-    }
-
     /// Asked once, after the folder permission.
     static func offerOnce() {
         guard Home.sandboxed, !UserDefaults.standard.bool(forKey: "loginItemAsked") else { return }

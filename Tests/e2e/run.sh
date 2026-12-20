@@ -15,9 +15,7 @@ export NEATLY_NOTIFY=".test$$"   # our own "show window" signal: never reaches t
 FILTER=${1:-}
 # Whatever happens, stop everything this run started (watchers, Tidy windows) when it ends.
 # A Tidy window started from a file list has neither in its command line: find it by its test data folder.
-AGENT=dev.neatly.e2e.$$   # a launchd job standing in for the App Store version's "Open at login" agent
 cleanup() {
-    launchctl bootout "gui/$(id -u)/$AGENT" 2>/dev/null   # first: launchd would start a killed copy again
     pkill -f "$W" 2>/dev/null; pkill -f "neatly-e2e" 2>/dev/null
     for p in $(pgrep -f "neatly tidy"); do ps eww -p "$p" 2>/dev/null | grep -q "NEATLY_DATA_DIR=$W" && kill "$p"; done
 }
@@ -999,73 +997,6 @@ if want missed-first; then setup missed-first
     start "batch:rename"; sleep 8
     check "first start ever: files already there aren't offered" '! grep -q "arrived while neatly was closed" "$T/log" && [ "$(ls "$T/dl")" = "$names" ]'
     stop; fi
-
-# ─── Open at login (App Store version): launchd starts neatly again after an update or a crash, not after Quit ──
-agent_job() {   # $1: UI test steps
-    cat > "$T/agent.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>$AGENT</string>
-  <key>ProgramArguments</key><array><string>$B</string><string>--watch</string><string>$T/dl</string><string>--ask</string><string>--menubar</string><string>--timeout</string><string>2</string></array>
-  <key>EnvironmentVariables</key><dict>
-    <key>NEATLY_HEADLESS</key><string>1</string><key>NEATLY_NOTIFY</key><string>$NEATLY_NOTIFY</string>
-    <key>NEATLY_DATA_DIR</key><string>$T/data</string><key>NEATLY_HOME</key><string>$T/home</string>
-    <key>NEATLY_SCREENSHOT_DIR</key><string>$T/shots</string><key>NEATLY_AGENT_LABEL</key><string>$AGENT</string>
-    <key>NEATLY_UI_TEST</key><string>$1</string>
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>ThrottleInterval</key><integer>2</integer>
-  <key>StandardOutPath</key><string>$T/log</string><key>StandardErrorPath</key><string>$T/log</string>
-</dict></plist>
-EOF
-    launchctl bootstrap "gui/$(id -u)" "$T/agent.plist"
-}
-jobpid() { launchctl print "gui/$(id -u)/$AGENT" 2>/dev/null | awk '$1 == "pid" {print $3}'; }
-jobinfo() { launchctl print "gui/$(id -u)/$AGENT" 2>/dev/null | awk -F' = ' -v k="$1" '$1 ~ "^[[:space:]]*"k"$" {print $2; exit}'; }
-agent_off() { launchctl bootout "gui/$(id -u)/$AGENT" 2>/dev/null; sleep 1; }
-
-if want agent-relaunch; then setup agent-relaunch; agent_job ""
-    waitfor '[ -n "$(jobpid)" ] && grep -q "^watching" "$T/log"' 60
-    p1=$(jobpid); kill -9 "$p1"   # what an App Store or TestFlight update does
-    waitfor '[ -n "$(jobpid)" ] && [ "$(jobpid)" != "$p1" ]' 30
-    check "killed (an update, a crash): launchd starts neatly again" '[ -n "$(jobpid)" ] && [ "$(jobpid)" != "$p1" ]'
-    waitfor '[ "$(grep -c "^watching" "$T/log")" = 2 ]' 60
-    p2=$(jobpid); kill -TERM "$p2"
-    waitfor '[ -n "$(jobpid)" ] && [ "$(jobpid)" != "$p2" ]' 30
-    check "stopped from outside (SIGTERM): started again" '[ -n "$(jobpid)" ] && [ "$(jobpid)" != "$p2" ]'
-    check "started by launchd: no window opens by itself" '! grep -q "home: shown" "$T/log"'
-    agent_off; fi
-
-if want agent-quit; then setup agent-quit; agent_job "menu:Quit neatly"
-    waitfor '[ "$(jobinfo runs)" = 1 ] && [ -z "$(jobpid)" ]' 60; sleep 6
-    check "Quit from the menu: launchd leaves it closed" '[ -z "$(jobpid)" ] && [ "$(jobinfo runs)" = 1 ]'
-    check "…because it exited normally" '[ "$(jobinfo "last exit code")" = 0 ]'
-    agent_off; fi
-
-# After a restart another program can have the old copy's number: launchd's copy must not wait for it.
-if want agent-stale; then setup agent-stale
-    sleep 300 & S=$!; echo "$S $(python3 -c 'import time;print(time.time())')" > "$T/data/alive"
-    agent_job ""
-    waitfor 'grep -q "^watching" "$T/log"' 30
-    check "a heartbeat whose number now belongs to another program: starts right away" 'grep -q "^watching" "$T/log" && ! grep -q "taking over" "$T/log"'
-    kill $S; agent_off; fi
-
-if want agent-takeover; then setup agent-takeover
-    "$B" --watch "$T/dl" --ask --menubar > "$T/log0" 2>&1 & P0=$!   # opened by hand
-    waitfor 'grep -q "^watching" "$T/log0"' 60
-    agent_job ""   # "Open at login" turned on: launchd starts its own copy
-    waitfor '! kill -0 $P0 2>/dev/null' 60
-    wait $P0; st=$?
-    check "launchd's copy takes over from the one opened by hand" 'grep -q "took over from pid $P0" "$T/log" && [ -n "$(jobpid)" ]'
-    check "…which quits normally" '[ "$st" = 0 ] && grep -q "another copy is taking over" "$T/log0"'
-    ag=$(jobpid)
-    "$B" --take-over --watch "$T/dl" --ask --menubar > "$T/log2" 2>&1 & PID=$!   # "Open at login" turned off
-    waitfor '[ -z "$(jobpid)" ]' 60; sleep 5
-    check "turning it off: a new copy takes over, and launchd doesn't restart its own" '[ -z "$(jobpid)" ] && grep -q "took over from pid $ag" "$T/log2" && kill -0 $PID'
-    check "…which exited normally" '[ "$(jobinfo "last exit code")" = 0 ]'
-    agent_off; stop; fi
 
 if want open-early; then setup open-early
     "$B" show-window > /dev/null 2>&1 & OP=$!

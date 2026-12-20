@@ -33,9 +33,6 @@ usage: neatly [options] <file or folder>...
 setvbuf(stdout, nil, _IOLBF, 0)
 migrateFromOldName()   // write log lines immediately, even when not in a terminal
 var args = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }   // Finder's process id
-/// Started to take over from the copy that runs (turning "Open at login" off, see LoginItem). Tests use it too.
-let takeOverArg = args.contains("--take-over")
-args.removeAll { $0 == "--take-over" }
 #if APPSTORE
 // The App Store version is one app: opening it runs the menu-bar icon and both watchers (no background service).
 /// Opened with no arguments: by you (Spotlight, Launchpad, Finder) or at login. See AppDelegate.
@@ -1007,14 +1004,13 @@ if watch {
     try? FileManager.default.createDirectory(at: logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
     if !headless { freopen(logFile.path, "a", stdout); setvbuf(stdout, nil, _IOLBF, 0) }
     #endif
-    Lifecycle.start(takeOver: takeOverArg)   // one copy at a time; the heartbeat for downloads missed while closed
+    Lifecycle.start()   // the heartbeat, for downloads missed while closed
     #if APPSTORE
     FolderAccess.ensure()
     FolderAccess.importOnce()   // allowed in an earlier version: what the website version knew comes over now
     // The alert above explained the one permission there is: no "macOS asks next" step in the neatly window.
     Welcome.finish()
     LoginItem.offerOnce()
-    LoginItem.dropAgent(takingOver: takeOverArg)
     #endif
     if menuBar { MenuBar.shared.start() }
     Log.trim()

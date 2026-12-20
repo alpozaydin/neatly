@@ -35,26 +35,6 @@ plist="$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms array" -c "Add :CFBundleSupportedPlatforms:0 string MacOSX" "$plist"
 
-# The launchd agent that TestFlight builds 0.7.1 (10 and 11) used for "Open at login". Nothing registers it any more;
-# it stays in the app only so LoginItem.dropAgent can remove it where those builds did (removing needs the plist).
-# Drop it once no tester runs those builds.
-mkdir -p "$app/Contents/Library/LaunchAgents"
-agent="$app/Contents/Library/LaunchAgents/dev.neatly.app.agent.plist"
-cat > "$agent" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>dev.neatly.app.agent</string>
-  <key>BundleProgram</key><string>Contents/MacOS/neatly</string>
-  <key>AssociatedBundleIdentifiers</key><array><string>$app_id</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>ProcessType</key><string>Interactive</string>
-  <key>LimitLoadToSessionType</key><string>Aqua</string>
-</dict></plist>
-EOF
-plutil -lint "$agent" >/dev/null
-
 # 2. The App Store wants the icon in an asset catalog too.
 iconutil -c iconset "$app/Contents/Resources/AppIcon.icns" -o "$work/AppIcon.iconset"
 cat="$work/Assets.xcassets/AppIcon.appiconset"
